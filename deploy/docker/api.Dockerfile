@@ -15,12 +15,12 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && apt-get install -y --no-install-recommends curl ca-certificates python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
-# 备用国内源（GHCR 不可达时使用）：
-# COPY --from=docker.1ms.run/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
+# uv 通过 pip 从国内 PyPI 镜像安装，避免依赖 GHCR（国内网络不稳定）
+RUN pip install --no-cache-dir --break-system-packages \
+    --index-url https://mirrors.cloud.tencent.com/pypi/simple "uv==0.5.11"
 
 # 先复制依赖清单，利用 Docker 层缓存
 COPY backend/pyproject.toml /app/pyproject.toml
