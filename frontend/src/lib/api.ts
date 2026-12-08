@@ -3,7 +3,9 @@
  * 统一走 /wzq/api 相对路径，CSRF Token 由登录/会话接口下发。
  */
 
-const BASE = '/wzq/api/v1'
+// API 由 Nginx 的 /api/ location 代理到 FastAPI，
+// 不走 /wzq/ 前缀（那会落到 SPA 回退，返回 HTML 而非 JSON）。
+const BASE = '/api/v1'
 
 export class ApiError extends Error {
   code: string
