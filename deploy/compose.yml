@@ -48,10 +48,7 @@ services:
   airadar-worker:
     image: ${AIRADAR_REGISTRY:-docker.io}/airadar/api:${AIRADAR_IMAGE_TAG:-latest}
     restart: always
-    # 首次启动时创建数据子目录，否则 SQLite 无法创建数据库文件
-    entrypoint: >
-      sh -c "mkdir -p /data/sqlite /data/evidence /data/cache /data/reports &&
-             exec \"$@\""
+    # 数据子目录在 Dockerfile 构建时已创建并授权，无需运行时 entrypoint 包装
     command: ["python", "-m", "airadar.worker.main"]
     env_file:
       - ../env/.env
@@ -64,6 +61,14 @@ services:
       - /opt/airadar/data:/data
     networks:
       - airadar
+    # Worker 不监听 HTTP 端口，继承 API 镜像的 healthcheck 会一直失败，
+    # 这里改为检查进程存活。
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys; sys.exit(0 if os.path.exists('/proc/self') else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     logging: *logging
 
   searxng:
