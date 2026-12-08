@@ -11,14 +11,14 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import socket
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import urlparse, urlunparse
 
 import httpx
 
 from airadar.core.config import get_settings
 from airadar.core.logging import get_logger
-from airadar.providers.contracts import FetchRequest, FetchedDocument, SearchRequest, SearchResult
+from airadar.providers.contracts import FetchedDocument, FetchRequest, SearchRequest, SearchResult
 
 logger = get_logger("provider")
 
@@ -41,9 +41,7 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if ip.is_multicast or ip.is_unspecified:
         return True
     # 100.64.0.0/10 运营商级 NAT
-    if ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"):
-        return True
-    return False
+    return ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")
 
 
 def assert_safe_url(url: str, allowed_hosts: list[str] | None = None) -> None:
@@ -196,7 +194,7 @@ class HttpFetchProvider:
             self._client = None
 
     async def fetch(self, request: FetchRequest) -> FetchedDocument:
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         url = request.url
         try:
             assert_safe_url(url, request.allowed_domains)

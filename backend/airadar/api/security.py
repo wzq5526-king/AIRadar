@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
@@ -40,7 +40,7 @@ def create_session(db: Session, user: User) -> tuple[SessionModel, str]:
     settings = get_settings()
     token = secrets.token_urlsafe(48)
     csrf_token = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     record = SessionModel(
         user_id=user.id,
         token_hash=_token_hash(token),
@@ -64,10 +64,10 @@ def resolve_session(db: Session, token: str | None) -> SessionModel:
     if record is None:
         raise AuthRequired("会话无效，请重新登录")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = record.expires_at
     if expires is not None and expires.tzinfo is None:
-        expires = expires.replace(tzinfo=timezone.utc)
+        expires = expires.replace(tzinfo=UTC)
     if expires is not None and expires <= now:
         raise AuthRequired("会话已过期，请重新登录")
 
@@ -83,7 +83,7 @@ def resolve_session(db: Session, token: str | None) -> SessionModel:
 
 
 def revoke_session(db: Session, record: SessionModel) -> None:
-    record.revoked_at = datetime.now(timezone.utc)
+    record.revoked_at = datetime.now(UTC)
 
 
 def revoke_user_sessions(db: Session, user_id: int) -> int:
@@ -93,7 +93,7 @@ def revoke_user_sessions(db: Session, user_id: int) -> int:
             SessionModel.user_id == user_id, SessionModel.revoked_at.is_(None)
         )
     ).scalars().all()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for record in records:
         record.revoked_at = now
     return len(records)

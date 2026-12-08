@@ -10,21 +10,20 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from airadar.core.config import get_settings
-from airadar.core.errors import BudgetExceeded, JobCancelled
+from airadar.core.errors import BudgetExceeded
 from airadar.core.logging import get_logger
 from airadar.storage.models import (
     Evidence,
     Item,
     LearningCard,
+    ReportCitation,
     ResearchJob,
     ResearchReport,
-    ReportCitation,
     TaskEvent,
     User,
 )

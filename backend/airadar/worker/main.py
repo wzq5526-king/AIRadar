@@ -9,8 +9,9 @@ V1.0 单 Worker 模式：
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import signal
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
@@ -18,7 +19,7 @@ from airadar.core.config import get_settings
 from airadar.core.logging import configure_logging, get_logger
 from airadar.research.service import record_event
 from airadar.storage.db import session_scope
-from airadar.storage.models import ResearchJob, TaskEvent
+from airadar.storage.models import ResearchJob
 
 logger = get_logger("worker")
 
@@ -29,7 +30,7 @@ POLL_INTERVAL = 5
 
 async def claim_job(worker_id: str) -> ResearchJob | None:
     """领取一个排队任务并设置租约。"""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with session_scope() as db:
         job = db.execute(
             select(ResearchJob)
@@ -79,7 +80,7 @@ async def run_job(job: ResearchJob, worker_id: str) -> None:
             current = db.get(ResearchJob, job.id)
             if current is not None:
                 current.provider_job_id = handle.provider_job_id
-                current.heartbeat_at = datetime.now(timezone.utc)
+                current.heartbeat_at = datetime.now(UTC)
                 db.commit()
 
         while True:
@@ -89,8 +90,8 @@ async def run_job(job: ResearchJob, worker_id: str) -> None:
                 current = db.get(ResearchJob, job.id)
                 if current is None:
                     return
-                current.heartbeat_at = datetime.now(timezone.utc)
-                current.lease_expires_at = datetime.now(timezone.utc) + timedelta(
+                current.heartbeat_at = datetime.now(UTC)
+                current.lease_expires_at = datetime.now(UTC) + timedelta(
                     seconds=LEASE_SECONDS
                 )
                 if status.status in ("succeeded", "failed", "cancelled"):
@@ -134,18 +135,14 @@ async def main() -> None:
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
+        with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
-            pass
 
     while not stop_event.is_set():
         job = await claim_job(worker_id)
         if job is None:
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=POLL_INTERVAL)
-            except asyncio.TimeoutError:
-                pass
             continue
         await run_job(job, worker_id)
 

@@ -13,7 +13,7 @@ from airadar.api.quota import (
 )
 from airadar.core.errors import QuotaExceeded
 from airadar.storage.db import session_scope
-from airadar.storage.models import LearningCard, ResearchJob, UsageCounter
+from airadar.storage.models import ResearchJob, UsageCounter
 
 
 def test_quota_date_uses_configured_timezone():
@@ -46,7 +46,6 @@ def test_global_research_limit_applies_across_users(normal_user, second_user):
     """
     from sqlalchemy import select
 
-    from airadar.storage.db import get_session_factory
     from airadar.storage.models import User
 
     with session_scope() as db:
@@ -54,7 +53,6 @@ def test_global_research_limit_applies_across_users(normal_user, second_user):
         reserve(db, second_user, METRIC_RESEARCH)
 
     # 创建 4 个额外用户，各消耗 1 次，凑满全局 5 次
-    factory = get_session_factory()
     for index in range(4):
         with session_scope() as db:
             extra = User(

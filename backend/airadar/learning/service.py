@@ -9,14 +9,13 @@
 from __future__ import annotations
 
 import hashlib
-import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airadar.core.errors import ItemNotFound, LlmSchemaFailed
+from airadar.core.errors import LlmSchemaFailed
 from airadar.core.logging import get_logger
 from airadar.providers.contracts import SearchRequest, StructuredRequest
 from airadar.providers.search import get_fetch_provider, get_search_provider
@@ -125,7 +124,7 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
                 source_tier="community",
                 confidence=0.4,
                 health_status="healthy",
-                last_checked_at=datetime.now(timezone.utc),
+                last_checked_at=datetime.now(UTC),
                 metadata_json={"snippet": result.snippet or "", "chars": len(fetched.content)},
             )
             db.add(resource)

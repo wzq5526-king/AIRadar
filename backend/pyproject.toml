@@ -42,7 +42,9 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
-ignore = ["B008"]
+# B008: FastAPI 的 Depends() 在参数默认值中是标准写法
+# E501: 提示词模板与 SQL 拼接常超长，格式化由 formatter 负责
+ignore = ["B008", "E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

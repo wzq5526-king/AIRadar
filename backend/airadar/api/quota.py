@@ -88,7 +88,6 @@ def reserve(
     enforce_global: bool = True,
 ) -> None:
     """原子预占配额。超限抛 QuotaExceeded，不产生任何计数写入。"""
-    settings = get_settings()
     day = quota_date()
 
     if user.is_admin:

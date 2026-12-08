@@ -35,7 +35,7 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
 
       - name: 安装依赖
-        run: pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: 类型检查
         run: pnpm run typecheck
@@ -60,20 +60,21 @@ jobs:
         run: uv python install 3.12
 
       - name: 安装依赖
-        run: uv pip install --system -e ".[dev]"
+        run: |
+          uv pip install --system ".[dev]"
 
       - name: 代码检查
-        run: uv run ruff check .
+        run: ruff check .
 
       - name: 单元与集成测试
-        run: uv run pytest -q
+        run: pytest -q
 
       - name: 空库迁移验证
         env:
           DATABASE_URL: sqlite:///${{ runner.temp }}/migrate-fresh.db
         run: |
-          uv run alembic upgrade head
-          uv run python -c "
+          alembic upgrade head
+          python -c "
           import sqlite3, os
           db = os.environ['DATABASE_URL'].replace('sqlite:///', '')
           conn = sqlite3.connect(db)
