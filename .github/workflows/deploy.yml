@@ -1,0 +1,85 @@
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: '要部署的镜像版本（Git SHA 或 v* 版本标签）'
+        required: true
+        type: string
+      action:
+        description: '部署动作'
+        required: true
+        default: deploy
+        type: choice
+        options:
+          - deploy
+          - rollback
+      environment:
+        description: '目标环境'
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.event.inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 部署到 ${{ github.event.inputs.environment }}
+    runs-on: ubuntu-latest
+    # environment 审批后才拿到部署密钥
+    environment:
+      name: ${{ github.event.inputs.environment }}
+      url: ${{ vars.PUBLIC_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验镜像版本格式
+        run: |
+          TAG="${{ github.event.inputs.image_tag }}"
+          if [[ ! "$TAG" =~ ^[0-9a-f]{40}$ ]] && [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "镜像版本格式不合法: $TAG"
+            exit 1
+          fi
+          echo "版本校验通过: $TAG"
+
+      - name: 配置 SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          cat > ~/.ssh/config <<'EOF'
+          Host airadar-server
+            HostName ${{ vars.SERVER_HOST }}
+            User ${{ vars.SERVER_USER }}
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking accept-new
+            ServerAliveInterval 30
+          EOF
+
+      - name: 上传部署配置
+        run: |
+          ssh airadar-server "mkdir -p /opt/airadar/deploy"
+          scp -r deploy/. airadar-server:/opt/airadar/deploy/
+
+      - name: 执行部署
+        if: github.event.inputs.action == 'deploy'
+        run: |
+          ssh airadar-server "chmod +x /opt/airadar/deploy/scripts/*.sh && /opt/airadar/deploy/scripts/deploy.sh '${{ github.event.inputs.image_tag }}'"
+
+      - name: 执行回滚
+        if: github.event.inputs.action == 'rollback'
+        run: |
+          ssh airadar-server "chmod +x /opt/airadar/deploy/scripts/*.sh && /opt/airadar/deploy/scripts/rollback.sh '${{ github.event.inputs.image_tag }}'"
+
+      - name: 校验部署结果
+        run: |
+          ssh airadar-server "curl -fsS http://127.0.0.1/api/health && echo && curl -fsS -o /dev/null -w 'wzq 前缀 HTTP %{http_code}\n' http://127.0.0.1/wzq/"

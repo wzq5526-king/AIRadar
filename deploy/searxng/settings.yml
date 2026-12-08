@@ -1,0 +1,44 @@
+# SearXNG 配置：必须显式启用 JSON 输出，AIRadar 才能调用。
+use_default_settings: true
+
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  secret_key: "change-me-in-production"
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "zh-CN"
+  formats:
+    - html
+    - json
+
+outgoing:
+  request_timeout: 8.0
+  max_request_timeout: 20.0
+  pool_connections: 50
+  pool_maxsize: 20
+  enable_http2: true
+
+engines:
+  - name: bing
+    shortcut: bi
+    disabled: false
+  - name: duckduckgo
+    shortcut: ddg
+    disabled: false
+  - name: google
+    shortcut: go
+    disabled: false
+  - name: baidu
+    shortcut: baidu
+    disabled: false
+  - name: wikipedia
+    shortcut: wiki
+    disabled: false
+
+ui:
+  static_use_hash: true

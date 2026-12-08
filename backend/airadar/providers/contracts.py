@@ -1,0 +1,129 @@
+"""Provider 统一契约。业务层不得直接依赖厂商专用响应结构。"""
+
+from __future__ import annotations
+
+from typing import Any, Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, Field
+
+ResourceKind = Literal[
+    "official_doc",
+    "paper",
+    "source_code",
+    "demo",
+    "tutorial",
+    "video",
+    "community",
+    "reference",
+]
+
+
+class SearchRequest(BaseModel):
+    query: str
+    resource_kinds: list[ResourceKind] | None = None
+    entity: str | None = None
+    version: str | None = None
+    language: str = "zh"
+    domain_allowlist: list[str] | None = None
+    limit: int = 10
+
+
+class SearchResult(BaseModel):
+    title: str
+    url: str
+    snippet: str | None = None
+    source: str | None = None
+    engine: str | None = None
+    published_at: str | None = None
+    provider: str
+
+
+class FetchRequest(BaseModel):
+    url: str
+    timeout_seconds: float = 20.0
+    max_bytes: int = 3_000_000
+    allowed_domains: list[str] | None = None
+
+
+class FetchedDocument(BaseModel):
+    url: str
+    canonical_url: str
+    title: str | None = None
+    content: str = ""
+    content_hash: str = ""
+    content_type: str | None = None
+    status_code: int = 200
+    fetched_at: str
+    error: str | None = None
+
+
+class StructuredRequest(BaseModel):
+    system_prompt: str
+    user_prompt: str
+    schema_hint: dict[str, Any] | None = None
+    model_role: Literal["fast", "research"] = "fast"
+    max_tokens: int = 4000
+    temperature: float = 0.2
+
+
+class StructuredResult(BaseModel):
+    data: dict[str, Any]
+    model: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    raw_text: str = ""
+
+
+class ResearchRequest(BaseModel):
+    question: str
+    topic: str | None = None
+    mode: str = "standard"
+    max_pages: int = 20
+    max_searches: int = 8
+    max_duration_seconds: int = 900
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class ResearchHandle(BaseModel):
+    provider_job_id: str
+    status: str = "running"
+    provider: str = "gpt-researcher"
+
+
+class ResearchStatus(BaseModel):
+    status: str
+    progress: float = 0.0
+    stage: str | None = None
+    report: str | None = None
+    error: str | None = None
+    sources: list[str] = Field(default_factory=list)
+
+
+class CancelResult(BaseModel):
+    cancelled: bool
+    upstream_not_cancellable: bool = False
+    detail: str | None = None
+
+
+@runtime_checkable
+class SearchProvider(Protocol):
+    async def search(self, request: SearchRequest) -> list[SearchResult]: ...
+
+
+@runtime_checkable
+class FetchProvider(Protocol):
+    async def fetch(self, request: FetchRequest) -> FetchedDocument: ...
+
+
+@runtime_checkable
+class ResearchProvider(Protocol):
+    async def start(self, request: ResearchRequest) -> ResearchHandle: ...
+
+    async def get_status(self, handle: ResearchHandle) -> ResearchStatus: ...
+
+    async def cancel(self, handle: ResearchHandle) -> CancelResult: ...
+
+
+@runtime_checkable
+class LLMProvider(Protocol):
+    async def generate_structured(self, request: StructuredRequest) -> StructuredResult: ...

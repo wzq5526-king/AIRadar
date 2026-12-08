@@ -1,0 +1,156 @@
+"""后台任务 Worker。
+
+V1.0 单 Worker 模式：
+- 领取排队的深研任务，使用租约 + 心跳实现崩溃恢复。
+- 学习卡在 API 请求内同步生成（成本低、用户等待可接受）。
+- 深研为异步长任务，由 Worker 执行。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import signal
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+from airadar.core.config import get_settings
+from airadar.core.logging import configure_logging, get_logger
+from airadar.research.service import record_event
+from airadar.storage.db import session_scope
+from airadar.storage.models import ResearchJob, TaskEvent
+
+logger = get_logger("worker")
+
+LEASE_SECONDS = 120
+HEARTBEAT_SECONDS = 30
+POLL_INTERVAL = 5
+
+
+async def claim_job(worker_id: str) -> ResearchJob | None:
+    """领取一个排队任务并设置租约。"""
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        job = db.execute(
+            select(ResearchJob)
+            .where(ResearchJob.status == "queued")
+            .order_by(ResearchJob.id)
+            .limit(1)
+        ).scalar_one_or_none()
+        if job is None:
+            return None
+
+        # 租约过期的任务可以重新领取
+        if job.lease_expires_at is not None and job.lease_expires_at > now:
+            return None
+
+        job.status = "planning"
+        job.lease_owner = worker_id
+        job.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
+        job.heartbeat_at = now
+        job.attempt += 1
+        record_event(db, job.user_id, job.id, "planning", "started")
+        db.flush()
+        return job
+
+
+async def run_job(job: ResearchJob, worker_id: str) -> None:
+    """执行一个深研任务。"""
+    settings = get_settings()
+    logger.info("worker.job_started", job_id=job.id, user_id=job.user_id, attempt=job.attempt)
+
+    try:
+        from airadar.providers.research import get_research_provider
+
+        provider = get_research_provider()
+        request = __import__(
+            "airadar.providers.contracts", fromlist=["ResearchRequest"]
+        ).ResearchRequest(
+            question=job.question,
+            max_pages=job.budget.get("max_pages", settings.budget_max_pages),
+            max_searches=job.budget.get("max_searches", settings.budget_max_searches),
+            max_duration_seconds=job.budget.get(
+                "max_duration_seconds", settings.budget_max_duration_seconds
+            ),
+        )
+        handle = await provider.start(request)
+
+        with session_scope() as db:
+            current = db.get(ResearchJob, job.id)
+            if current is not None:
+                current.provider_job_id = handle.provider_job_id
+                current.heartbeat_at = datetime.now(timezone.utc)
+                db.commit()
+
+        while True:
+            await asyncio.sleep(HEARTBEAT_SECONDS)
+            status = await provider.get_status(handle)
+            with session_scope() as db:
+                current = db.get(ResearchJob, job.id)
+                if current is None:
+                    return
+                current.heartbeat_at = datetime.now(timezone.utc)
+                current.lease_expires_at = datetime.now(timezone.utc) + timedelta(
+                    seconds=LEASE_SECONDS
+                )
+                if status.status in ("succeeded", "failed", "cancelled"):
+                    current.status = status.status
+                    current.error = status.error
+                    current.lease_owner = None
+                    current.lease_expires_at = None
+                    record_event(db, current.user_id, current.id, current.status, status.status)
+                    db.commit()
+                    logger.info(
+                        "worker.job_finished",
+                        job_id=job.id,
+                        status=status.status,
+                    )
+                    return
+                db.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("worker.job_failed", job_id=job.id, error=str(exc))
+        with session_scope() as db:
+            current = db.get(ResearchJob, job.id)
+            if current is not None:
+                current.status = "failed"
+                current.error = str(exc)[:500]
+                current.lease_owner = None
+                current.lease_expires_at = None
+                record_event(db, current.user_id, current.id, "failed", "failed", error=str(exc)[:500])
+                db.commit()
+
+
+async def main() -> None:
+    configure_logging("INFO")
+    settings = get_settings()
+    worker_id = f"worker-{id(asyncio.current_task())}"
+
+    logger.info(
+        "worker.start",
+        worker_id=worker_id,
+        concurrency=settings.global_research_concurrency,
+    )
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    while not stop_event.is_set():
+        job = await claim_job(worker_id)
+        if job is None:
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=POLL_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
+            continue
+        await run_job(job, worker_id)
+
+    logger.info("worker.stop", worker_id=worker_id)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# 运行环境与密钥
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.deploy-keys/
+
+# 数据与运行时
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+
+# 上游同步目录（体积大，通过脚本单独管理）
+vendor/
+
+# WorkBuddy 项目数据目录
+.workbuddy/
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 操作文档与截图（本地保留，不入代码仓库）
+docs/操作文档/
+docs/**/*.md
+!docs/AIRadar_PRD.md
+!docs/AIRadar_CI_CD_方案.md
+!docs/README.md

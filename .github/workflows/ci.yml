@@ -1,0 +1,125 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-test:
+    name: 前端测试与构建
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm run typecheck
+
+      - name: 构建
+        run: pnpm run build
+
+  api-test:
+    name: 后端测试与迁移检查
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: 0.5.11
+
+      - name: 安装 Python
+        run: uv python install 3.12
+
+      - name: 安装依赖
+        run: uv pip install --system -e ".[dev]"
+
+      - name: 代码检查
+        run: uv run ruff check .
+
+      - name: 单元与集成测试
+        run: uv run pytest -q
+
+      - name: 空库迁移验证
+        env:
+          DATABASE_URL: sqlite:///${{ runner.temp }}/migrate-fresh.db
+        run: |
+          uv run alembic upgrade head
+          uv run python -c "
+          import sqlite3, os
+          db = os.environ['DATABASE_URL'].replace('sqlite:///', '')
+          conn = sqlite3.connect(db)
+          tables = [r[0] for r in conn.execute(\"select name from sqlite_master where type='table'\")]
+          required = {'users','sessions','items','learning_cards','research_jobs','evidence'}
+          missing = required - set(tables)
+          assert not missing, f'缺少表: {missing}'
+          print(f'迁移验证通过，共 {len(tables)} 张表')
+          "
+
+  build:
+    name: 构建并推送镜像
+    needs: [web-test, api-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image:
+          - name: api
+            dockerfile: deploy/docker/api.Dockerfile
+          - name: web
+            dockerfile: deploy/docker/web.Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # PR 只验证构建，不推送镜像
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ${{ vars.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image.dockerfile }}
+          build-args: |
+            ACR_IMAGE_PREFIX=${{ vars.ACR_IMAGE_PREFIX }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ vars.ACR_REGISTRY }}/${{ vars.ACR_NAMESPACE }}/airadar/${{ matrix.image.name }}:${{ github.sha }}
+            ${{ vars.ACR_REGISTRY }}/${{ vars.ACR_NAMESPACE }}/airadar/${{ matrix.image.name }}:${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

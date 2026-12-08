@@ -1,0 +1,98 @@
+# AIRadar 单机编排。
+# 只有 nginx 对公网开放 80，其余服务仅在内部网络可达。
+
+name: airadar
+
+services:
+  nginx:
+    image: ${AIRADAR_REGISTRY:-docker.io}/airadar/web:${AIRADAR_IMAGE_TAG:-latest}
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - airadar-api
+    networks:
+      - airadar
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  airadar-api:
+    image: ${AIRADAR_REGISTRY:-docker.io}/airadar/api:${AIRADAR_IMAGE_TAG:-latest}
+    restart: always
+    command: ["uvicorn", "airadar.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - ../env/.env
+    environment:
+      DATABASE_URL: sqlite:////data/sqlite/airadar.db
+      EVIDENCE_DIR: /data/evidence
+      CACHE_DIR: /data/cache
+      REPORT_DIR: /data/reports
+    volumes:
+      - airadar_data:/data
+    depends_on:
+      - searxng
+    networks:
+      - airadar
+    logging: *logging
+
+  airadar-worker:
+    image: ${AIRADAR_REGISTRY:-docker.io}/airadar/api:${AIRADAR_IMAGE_TAG:-latest}
+    restart: always
+    command: ["python", "-m", "airadar.worker.main"]
+    env_file:
+      - ../env/.env
+    environment:
+      DATABASE_URL: sqlite:////data/sqlite/airadar.db
+      EVIDENCE_DIR: /data/evidence
+      CACHE_DIR: /data/cache
+      REPORT_DIR: /data/reports
+    volumes:
+      - airadar_data:/data
+    networks:
+      - airadar
+    logging: *logging
+
+  searxng:
+    image: searxng/searxng:latest
+    restart: always
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - searxng_data:/etc/searxng
+    networks:
+      - airadar
+    logging: *logging
+
+  gpt-researcher:
+    image: gptresearcher/gpt-researcher:latest
+    restart: always
+    env_file:
+      - ../env/.env
+    environment:
+      OPENAI_API_KEY: ${LLM_API_KEY:-}
+      OPENAI_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_RESEARCH_MODEL:-}
+      LOGGING_LEVEL: INFO
+      PORT: 8000
+    volumes:
+      - researcher_output:/usr/src/app/outputs
+    networks:
+      - airadar
+    logging: *logging
+
+networks:
+  airadar:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+
+volumes:
+  airadar_data:
+  searxng_data:
+  researcher_output:
