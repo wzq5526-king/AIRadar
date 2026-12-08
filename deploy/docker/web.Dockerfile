@@ -1,7 +1,8 @@
 # 前端多阶段构建：Node 构建 → Nginx 运行。
-ARG ACR_IMAGE_PREFIX
+# ACR_IMAGE_PREFIX 指向镜像仓库前缀，留空时回退到 Docker Hub 官方地址。
+ARG ACR_IMAGE_PREFIX=""
 
-FROM ${ACR_IMAGE_PREFIX}/library/node:22-alpine AS builder
+FROM ${ACR_IMAGE_PREFIX}node:22-alpine AS builder
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
@@ -11,13 +12,13 @@ WORKDIR /build
 
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
 
-COPY frontend/package.json frontend/pnpm-lock.yaml* /build/
-RUN pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
+COPY frontend/package.json frontend/pnpm-lock.yaml /build/
+RUN pnpm install --frozen-lockfile
 
 COPY frontend/ /build/
 RUN pnpm run build
 
-FROM ${ACR_IMAGE_PREFIX}/library/nginx:1.27-alpine AS runtime
+FROM ${ACR_IMAGE_PREFIX}nginx:1.27-alpine AS runtime
 
 RUN apk add --no-cache curl \
     && rm -rf /etc/nginx/conf.d/default.conf

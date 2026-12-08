@@ -1,7 +1,8 @@
 # API 与 Worker 共用镜像。
-# ARG 用于避免把真实仓库地址散落在多个 Dockerfile 中。
-ARG ACR_IMAGE_PREFIX
-FROM ${ACR_IMAGE_PREFIX}/library/python:3.12-slim AS base
+# ACR_IMAGE_PREFIX 指向镜像仓库前缀，例如 registry.cn-hangzhou.aliyuncs.com/<namespace>
+# 留空时回退到 Docker Hub 官方地址。
+ARG ACR_IMAGE_PREFIX=""
+FROM ${ACR_IMAGE_PREFIX}python:3.12-slim AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -18,6 +19,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
+# 备用国内源（GHCR 不可达时使用）：
+# COPY --from=docker.1ms.run/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
 
 # 先复制依赖清单，利用 Docker 层缓存
 COPY backend/pyproject.toml /app/pyproject.toml
