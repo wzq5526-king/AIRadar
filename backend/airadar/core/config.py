@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     # Provider
     searxng_base_url: str = Field(default="http://searxng:8080")
     gpt_researcher_base_url: str = Field(default="http://gpt-researcher:8000")
+    trendradar_output_dir: str = Field(default="/opt/airadar/vendor/trendradar/output")
     llm_base_url: str = Field(default="")
     llm_api_key: str = Field(default="")
     llm_fast_model: str = Field(default="")

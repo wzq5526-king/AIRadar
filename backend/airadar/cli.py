@@ -136,6 +136,19 @@ def cmd_sync_items(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sync_trendradar(args: argparse.Namespace) -> int:
+    """从 TrendRadar 的 SQLite 存储投影资讯（只读上游）。"""
+    from airadar.resources.trendradar import sync_items
+
+    with session_scope() as db:
+        result = sync_items(db, Path(args.path), days=args.days)
+    print(
+        f"TrendRadar 同步完成：读取 {result['read']}，新增 {result['created']}，"
+        f"更新 {result['updated']}，跳过 {result['skipped']}"
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="airadar", description="AIRadar 管理命令")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -154,6 +167,15 @@ def main() -> int:
     p_sync.add_argument("--path", required=True)
     p_sync.add_argument("--upstream-version", default="v6.12.0")
     p_sync.set_defaults(func=cmd_sync_items)
+
+    p_tr = sub.add_parser("sync-trendradar", help="从 TrendRadar 存储投影资讯")
+    p_tr.add_argument(
+        "--path",
+        default="/opt/airadar/vendor/trendradar/output",
+        help="TrendRadar 输出目录",
+    )
+    p_tr.add_argument("--days", type=int, default=3, help="读取最近几天的数据")
+    p_tr.set_defaults(func=cmd_sync_trendradar)
 
     args = parser.parse_args()
     return args.func(args)

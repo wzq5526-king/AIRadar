@@ -59,6 +59,8 @@ services:
       REPORT_DIR: /data/reports
     volumes:
       - /opt/airadar/data:/data
+      # TrendRadar 采集产物（只读投影，不修改上游）
+      - /opt/airadar/vendor/trendradar/output:/opt/airadar/vendor/trendradar/output:ro
     networks:
       - airadar
     # Worker 不监听 HTTP 端口，继承 API 镜像的 healthcheck 会一直失败，
@@ -69,6 +71,19 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
+    logging: *logging
+
+  trendradar:
+    image: ${AIRADAR_REGISTRY:-docker.io}/airadar/trendradar:${AIRADAR_IMAGE_TAG:-latest}
+    restart: always
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      TRENDRADAR_OUTPUT_DIR: /app/output
+    volumes:
+      # 输出目录共享给 AIRadar，AIRadar 只读投影，不修改上游数据
+      - /opt/airadar/vendor/trendradar/output:/app/output
+    networks:
+      - airadar
     logging: *logging
 
   searxng:

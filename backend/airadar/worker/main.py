@@ -121,6 +121,31 @@ async def run_job(job: ResearchJob, worker_id: str) -> None:
                 db.commit()
 
 
+async def sync_trendradar_periodically(worker_id: str, interval_seconds: int = 900) -> None:
+    """定期从 TrendRadar 投影资讯。
+
+    采集是全局共享的，任何一个用户触发都会更新同一份 items 表。
+    """
+    from pathlib import Path
+
+    from airadar.resources.trendradar import sync_items
+
+    settings = get_settings()
+    trendradar_dir = Path(settings.trendradar_output_dir)
+    last_sync = 0.0
+
+    while True:
+        now = datetime.now(UTC).timestamp()
+        if now - last_sync >= interval_seconds:
+            last_sync = now
+            try:
+                with session_scope() as db:
+                    sync_items(db, trendradar_dir, days=3)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("worker.trendradar_sync_failed", error=str(exc))
+        await asyncio.sleep(60)
+
+
 async def main() -> None:
     configure_logging("INFO")
     settings = get_settings()
@@ -138,13 +163,21 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop_event.set)
 
-    while not stop_event.is_set():
-        job = await claim_job(worker_id)
-        if job is None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop_event.wait(), timeout=POLL_INTERVAL)
-            continue
-        await run_job(job, worker_id)
+    # 资讯同步与深研任务并行运行
+    sync_task = asyncio.create_task(sync_trendradar_periodically(worker_id))
+
+    try:
+        while not stop_event.is_set():
+            job = await claim_job(worker_id)
+            if job is None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop_event.wait(), timeout=POLL_INTERVAL)
+                continue
+            await run_job(job, worker_id)
+    finally:
+        sync_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sync_task
 
     logger.info("worker.stop", worker_id=worker_id)
 
