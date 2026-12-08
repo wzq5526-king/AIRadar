@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -85,17 +86,26 @@ def read_trendradar_items(db_dir: Path, days: int = 3) -> list[dict]:
     """读取 TrendRadar 最近的新闻条目。
 
     TrendRadar 按天分库（output/news/YYYY-MM-DD.db），这里读取最近若干天的库。
+    日期按配置的时区（默认 Asia/Shanghai）计算，与 TrendRadar 的分库口径保持一致。
     """
+    from airadar.core.config import get_settings
+
     news_dir = db_dir / "news"
     if not news_dir.is_dir():
         logger.warning("trendradar.news_dir_missing", path=str(news_dir))
         return []
 
-    today = datetime.now(UTC)
+    settings = get_settings()
+    try:
+        local_tz = ZoneInfo(settings.quota_timezone)
+    except Exception:  # noqa: BLE001
+        local_tz = UTC
+
+    today = datetime.now(local_tz)
     rows: list[dict] = []
 
     for offset in range(days):
-        day = today.fromtimestamp(today.timestamp() - offset * 86400, tz=UTC)
+        day = today - timedelta(days=offset)
         db_path = news_dir / f"{day.strftime('%Y-%m-%d')}.db"
         if not db_path.exists():
             continue

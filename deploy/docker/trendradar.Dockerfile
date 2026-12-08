@@ -17,7 +17,8 @@ ENV PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
     UV_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple \
     UV_DEFAULT_INDEX=https://mirrors.cloud.tencent.com/pypi/simple \
-    TRENDRADAR_OUTPUT_DIR=/app/output
+    TRENDRADAR_OUTPUT_DIR=/app/output \
+    PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
@@ -31,11 +32,13 @@ RUN pip install --no-cache-dir --break-system-packages \
 
 # 先复制依赖清单，利用 Docker 层缓存
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-install-project --no-dev
+# 不使用 --locked：上游 uv.lock 由更高版本的 uv 生成，
+# 与本镜像固定的 uv 0.5.11 校验不一致会直接失败。
+RUN uv sync --no-install-project --no-dev
 
 COPY docker/manage.py .
 COPY trendradar/ ./trendradar/
-RUN uv sync --locked --no-dev
+RUN uv sync --no-dev
 
 COPY config/ ./config/
 # 上游 .dockerignore 排除了 index.html（仅用于生成静态报告），
