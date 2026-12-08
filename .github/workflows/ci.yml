@@ -95,6 +95,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # GHA 构建缓存需要 actions 权限
+      actions: write
     strategy:
       matrix:
         image:
