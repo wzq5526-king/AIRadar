@@ -107,9 +107,37 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      # PR 只验证构建，不推送镜像
+      # ACR 未配置时只验证构建，不推送。
+      # 配置 ACR_REGISTRY / ACR_NAMESPACE / ACR_USERNAME / ACR_PASSWORD 后自动启用推送。
+      - name: 判断是否配置 ACR
+        id: acr
+        run: |
+          if [ -n "${{ vars.ACR_REGISTRY }}" ] && [ -n "${{ vars.ACR_NAMESPACE }}" ] \
+             && [ -n "${{ secrets.ACR_USERNAME }}" ] && [ -n "${{ secrets.ACR_PASSWORD }}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "ACR 已配置，将推送镜像"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "ACR 未配置，仅验证镜像构建"
+          fi
+
+      - name: 生成镜像标签
+        id: tags
+        run: |
+          if [ "${{ steps.acr.outputs.configured }}" = "true" ]; then
+            PREFIX="${{ vars.ACR_REGISTRY }}/${{ vars.ACR_NAMESPACE }}/airadar/${{ matrix.image.name }}"
+          else
+            PREFIX="airadar/${{ matrix.image.name }}"
+          fi
+          {
+            echo "tags<<EOF"
+            echo "${PREFIX}:${{ github.sha }}"
+            echo "${PREFIX}:${{ github.ref_name }}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: docker/login-action@v3
-        if: github.event_name != 'pull_request'
+        if: steps.acr.outputs.configured == 'true' && github.event_name != 'pull_request'
         with:
           registry: ${{ vars.ACR_REGISTRY }}
           username: ${{ secrets.ACR_USERNAME }}
@@ -121,9 +149,7 @@ jobs:
           file: ${{ matrix.image.dockerfile }}
           build-args: |
             ACR_IMAGE_PREFIX=${{ vars.ACR_IMAGE_PREFIX }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: |
-            ${{ vars.ACR_REGISTRY }}/${{ vars.ACR_NAMESPACE }}/airadar/${{ matrix.image.name }}:${{ github.sha }}
-            ${{ vars.ACR_REGISTRY }}/${{ vars.ACR_NAMESPACE }}/airadar/${{ matrix.image.name }}:${{ github.ref_name }}
+          push: ${{ steps.acr.outputs.configured == 'true' && github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
