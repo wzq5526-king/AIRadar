@@ -8,7 +8,8 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
-    UV_PROJECT_ENVIRONMENT=/usr/local
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
 
@@ -20,7 +21,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
 
 # 先复制依赖清单，利用 Docker 层缓存
 COPY backend/pyproject.toml /app/pyproject.toml
-RUN uv pip install --system \
+RUN uv venv /opt/venv \
+    && uv pip install \
         "fastapi>=0.115.0" \
         "uvicorn[standard]>=0.34.0" \
         "pydantic>=2.10.0" \
