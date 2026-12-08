@@ -44,7 +44,9 @@ RUN uv venv /opt/venv \
 
 COPY backend/ /app/
 
-RUN useradd -m -u 10001 airadar && chown -R airadar:airadar /app
+RUN useradd -m -u 10001 airadar \
+    && mkdir -p /data/sqlite /data/evidence /data/cache /data/reports \
+    && chown -R airadar:airadar /app /data
 USER airadar
 
 EXPOSE 8000

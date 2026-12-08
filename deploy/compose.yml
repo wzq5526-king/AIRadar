@@ -1,5 +1,10 @@
 # AIRadar 单机编排。
 # 只有 nginx 对公网开放 80，其余服务仅在内部网络可达。
+#
+# 变量来源（优先级由低到高）：
+#   1. deploy/.env          —— 镜像版本等编排层配置
+#   2. ../env/.env          —— 应用运行配置（通过 env_file 注入容器）
+#   3. shell 环境变量       —— 最高优先级，部署脚本用 export 覆盖
 
 name: airadar
 
@@ -22,7 +27,6 @@ services:
   airadar-api:
     image: ${AIRADAR_REGISTRY:-docker.io}/airadar/api:${AIRADAR_IMAGE_TAG:-latest}
     restart: always
-    command: ["uvicorn", "airadar.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     env_file:
       - ../env/.env
     environment:
@@ -31,16 +35,23 @@ services:
       CACHE_DIR: /data/cache
       REPORT_DIR: /data/reports
     volumes:
-      - airadar_data:/data
+      # 使用宿主机目录而非命名卷：容器以 uid 10001 运行，
+      # 命名卷默认属 root，会导致 /data 下无法创建文件。
+      - /opt/airadar/data:/data
     depends_on:
       - searxng
     networks:
       - airadar
+    command: ["uvicorn", "airadar.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     logging: *logging
 
   airadar-worker:
     image: ${AIRADAR_REGISTRY:-docker.io}/airadar/api:${AIRADAR_IMAGE_TAG:-latest}
     restart: always
+    # 首次启动时创建数据子目录，否则 SQLite 无法创建数据库文件
+    entrypoint: >
+      sh -c "mkdir -p /data/sqlite /data/evidence /data/cache /data/reports &&
+             exec \"$@\""
     command: ["python", "-m", "airadar.worker.main"]
     env_file:
       - ../env/.env
@@ -50,7 +61,7 @@ services:
       CACHE_DIR: /data/cache
       REPORT_DIR: /data/reports
     volumes:
-      - airadar_data:/data
+      - /opt/airadar/data:/data
     networks:
       - airadar
     logging: *logging

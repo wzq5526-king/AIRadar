@@ -37,9 +37,14 @@ else
   fail "API 健康检查失败 (HTTP $API_CODE)"
 fi
 
-# --- 容器状态 ---
-for svc in nginx airadar-api airadar-worker searxng; do
-  state=$(docker inspect --format '{{.State.Status}}' "$svc" 2>/dev/null || echo "missing")
+# --- 容器状态（用 compose 服务名，避免依赖容器名前缀）---
+for svc in nginx airadar-api airadar-worker searxng gpt-researcher; do
+  cid=$(docker compose ps -q "$svc" 2>/dev/null | head -1)
+  if [[ -z "$cid" ]]; then
+    fail "容器未创建: $svc"
+    continue
+  fi
+  state=$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null || echo "missing")
   if [[ "$state" == "running" ]]; then
     ok "容器运行中: $svc"
   else
