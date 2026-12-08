@@ -10,6 +10,9 @@ ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple \
+    UV_DEFAULT_INDEX=https://mirrors.cloud.tencent.com/pypi/simple \
+    UV_HTTP_TIMEOUT=120 \
     PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
