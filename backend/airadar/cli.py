@@ -144,8 +144,63 @@ def cmd_sync_trendradar(args: argparse.Namespace) -> int:
         result = sync_items(db, Path(args.path), days=args.days)
     print(
         f"TrendRadar 同步完成：读取 {result['read']}，新增 {result['created']}，"
-        f"更新 {result['updated']}，跳过 {result['skipped']}"
+        f"更新 {result['updated']}，跳过 {result['skipped']}，"
+        f"非 AI 过滤 {result.get('filtered', 0)}"
     )
+    return 0
+
+
+def cmd_prune_non_ai(args: argparse.Namespace) -> int:
+    """清理 items 表中的非 AI 资讯条目。
+
+    用于信源收敛后清掉历史脏数据。执行前自动备份数据库。
+    """
+    import shutil
+
+    from airadar.core.config import get_settings
+    from airadar.resources.trendradar import is_ai_related
+
+    settings = get_settings()
+    db_path = settings.database_url.replace("sqlite:///", "")
+    if not Path(db_path).exists():
+        print(f"数据库不存在: {db_path}")
+        return 1
+
+    if not args.dry_run:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = Path(f"{db_path}.bak-{stamp}")
+        shutil.copy2(db_path, backup)
+        print(f"数据库已备份: {backup}")
+
+    with session_scope() as db:
+        items = db.execute(select(Item)).scalars().all()
+        total = len(items)
+        keep_ids = []
+        drop_items = []
+        for item in items:
+            if is_ai_related(item.title, item.summary):
+                keep_ids.append(item.id)
+            else:
+                drop_items.append(item)
+
+        print(f"总条数 {total} | AI 相关 {len(keep_ids)} | 非 AI {len(drop_items)}")
+
+        if drop_items and not args.dry_run:
+            by_source: dict[str, int] = {}
+            for item in drop_items:
+                by_source[item.source or "unknown"] = by_source.get(item.source or "unknown", 0) + 1
+            print("将删除的来源分布:")
+            for source, n in sorted(by_source.items(), key=lambda kv: -kv[1]):
+                print(f"  {source}: {n}")
+
+            for item in drop_items:
+                db.delete(item)
+            db.flush()
+
+    if args.dry_run:
+        print("dry-run 模式，未做任何修改")
+    else:
+        print("清理完成")
     return 0
 
 
@@ -176,6 +231,14 @@ def main() -> int:
     )
     p_tr.add_argument("--days", type=int, default=3, help="读取最近几天的数据")
     p_tr.set_defaults(func=cmd_sync_trendradar)
+
+    p_prune = sub.add_parser("prune-non-ai", help="清理非 AI 资讯条目")
+    p_prune.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只统计不删除",
+    )
+    p_prune.set_defaults(func=cmd_prune_non_ai)
 
     args = parser.parse_args()
     return args.func(args)
