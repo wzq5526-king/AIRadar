@@ -141,11 +141,17 @@ def cmd_sync_trendradar(args: argparse.Namespace) -> int:
     from airadar.resources.trendradar import sync_items
 
     with session_scope() as db:
-        result = sync_items(db, Path(args.path), days=args.days)
+        result = sync_items(
+            db,
+            Path(args.path),
+            days=args.days,
+            vertical_only=not args.include_community,
+        )
     print(
         f"TrendRadar 同步完成：读取 {result['read']}，新增 {result['created']}，"
         f"更新 {result['updated']}，跳过 {result['skipped']}，"
-        f"非 AI 过滤 {result.get('filtered', 0)}"
+        f"非 AI 过滤 {result.get('filtered', 0)}，"
+        f"非垂直源过滤 {result.get('not_vertical', 0)}"
     )
     return 0
 
@@ -235,6 +241,11 @@ def main() -> int:
         help="TrendRadar 输出目录",
     )
     p_tr.add_argument("--days", type=int, default=3, help="读取最近几天的数据")
+    p_tr.add_argument(
+        "--include-community",
+        action="store_true",
+        help="同时接受社区源中命中 AI 关键词的条目（默认只接受 AI 垂直信源）",
+    )
     p_tr.set_defaults(func=cmd_sync_trendradar)
 
     p_prune = sub.add_parser("prune-non-ai", help="清理非 AI 资讯条目")

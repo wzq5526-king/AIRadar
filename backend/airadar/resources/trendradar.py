@@ -346,19 +346,30 @@ def _read_rss_db(db_path: Path) -> list[dict]:
         return []
 
 
-def sync_items(db: Session, db_dir: Path, days: int = 3, ai_only: bool = True) -> dict:
+def sync_items(
+    db: Session,
+    db_dir: Path,
+    days: int = 3,
+    ai_only: bool = True,
+    vertical_only: bool = True,
+) -> dict:
     """把 TrendRadar 资讯投影到 AIRadar 的 items 表。
 
     同一 canonical_url 只保留一条记录，重复执行是幂等的。
 
-    ai_only=True 时只投影 AI 领域资讯（非 AI 条目计入 filtered），
-    这是资讯流「只要 AI 相关内容」的第二道闸门。
+    两道过滤闸门：
+      ai_only=True      非 AI 领域条目不入库（标题关键词判定）
+      vertical_only=True 只接受 AI 垂直信源的条目
+
+    vertical_only 是必要的：社区源（微博、知乎、头条等）里命中 AI 关键词的
+    多是蹭热点内容，如"用AI将24岁牺牲的英雄带到航展"，对学习无价值。
     """
     source_rows = read_trendradar_items(db_dir, days=days)
     created = 0
     updated = 0
     skipped = 0
     filtered = 0
+    not_vertical = 0
 
     for row in source_rows:
         canonical = canonicalize_url(row["url"])
@@ -368,6 +379,10 @@ def sync_items(db: Session, db_dir: Path, days: int = 3, ai_only: bool = True) -
 
         if ai_only and not is_ai_related(row["title"], row.get("summary")):
             filtered += 1
+            continue
+
+        if vertical_only and row["source_name"] not in AI_VERTICAL_SOURCES:
+            not_vertical += 1
             continue
 
         existing = db.execute(select(Item).where(Item.canonical_url == canonical)).scalar_one_or_none()
@@ -411,6 +426,7 @@ def sync_items(db: Session, db_dir: Path, days: int = 3, ai_only: bool = True) -
         "updated": updated,
         "skipped": skipped,
         "filtered": filtered,
+        "not_vertical": not_vertical,
     }
     logger.info("trendradar.synced", **result)
     return result
