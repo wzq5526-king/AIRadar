@@ -3,10 +3,14 @@
 #
 # 服务器没有配置镜像仓库凭据时，镜像由服务器自己构建，
 # 标签与提交一致（airadar/api:<sha>），便于回滚时精确定位版本。
+#
+# api 与 web 的构建上下文是 AIRadar 仓库；
+# trendradar 是上游采集项目，构建上下文是服务器上的 vendor 源码目录。
 set -euo pipefail
 
 TAG="${1:?必须提供镜像版本}"
 SOURCE_DIR="${SOURCE_DIR:-/opt/airadar/src}"
+TRENDRADAR_DIR="${TRENDRADAR_DIR:-/opt/airadar/vendor/trendradar}"
 REGISTRY="${AIRADAR_REGISTRY:-docker.io}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -20,17 +24,21 @@ if [[ ! -d "$SOURCE_DIR/deploy/docker" ]]; then
   exit 1
 fi
 
-for name in api web trendradar; do
-  case "$name" in
-    api) dockerfile="api.Dockerfile" ;;
-    web) dockerfile="web.Dockerfile" ;;
-    trendradar) dockerfile="trendradar.Dockerfile" ;;
-  esac
-  log "构建镜像 ${REGISTRY}/airadar/${name}:${TAG}"
+build_image() {
+  local name="$1" dockerfile="$2" context="$3"
+  if [[ ! -d "$context" ]]; then
+    log "构建上下文不存在: $context"
+    exit 1
+  fi
+  log "构建镜像 ${REGISTRY}/airadar/${name}:${TAG} (context=$context)"
   airadar_docker build \
     -f "$SOURCE_DIR/deploy/docker/$dockerfile" \
     -t "${REGISTRY}/airadar/${name}:${TAG}" \
-    "$SOURCE_DIR"
-done
+    "$context"
+}
+
+build_image api api.Dockerfile "$SOURCE_DIR"
+build_image web web.Dockerfile "$SOURCE_DIR"
+build_image trendradar trendradar.Dockerfile "$TRENDRADAR_DIR"
 
 log "镜像构建完成: $TAG"
