@@ -154,11 +154,14 @@ def cmd_prune_non_ai(args: argparse.Namespace) -> int:
     """清理 items 表中的非 AI 资讯条目。
 
     用于信源收敛后清掉历史脏数据。执行前自动备份数据库。
+
+    默认只保留 AI 垂直信源（官方博客、arXiv 等）的条目；
+    加 --keep-community 可保留社区源中命中 AI 的条目。
     """
     import shutil
 
     from airadar.core.config import get_settings
-    from airadar.resources.trendradar import is_ai_related
+    from airadar.resources.trendradar import AI_VERTICAL_SOURCES, is_ai_related
 
     settings = get_settings()
     db_path = settings.database_url.replace("sqlite:///", "")
@@ -175,25 +178,27 @@ def cmd_prune_non_ai(args: argparse.Namespace) -> int:
     with session_scope() as db:
         items = db.execute(select(Item)).scalars().all()
         total = len(items)
-        keep_ids = []
-        drop_items = []
+        keep = []
+        drop = []
         for item in items:
-            if is_ai_related(item.title, item.summary):
-                keep_ids.append(item.id)
+            is_ai = is_ai_related(item.title, item.summary)
+            from_vertical = item.source in AI_VERTICAL_SOURCES
+            if is_ai and (args.keep_community or from_vertical):
+                keep.append(item)
             else:
-                drop_items.append(item)
+                drop.append(item)
 
-        print(f"总条数 {total} | AI 相关 {len(keep_ids)} | 非 AI {len(drop_items)}")
+        print(f"总条数 {total} | 保留 {len(keep)} | 删除 {len(drop)}")
 
-        if drop_items and not args.dry_run:
+        if drop and not args.dry_run:
             by_source: dict[str, int] = {}
-            for item in drop_items:
+            for item in drop:
                 by_source[item.source or "unknown"] = by_source.get(item.source or "unknown", 0) + 1
             print("将删除的来源分布:")
             for source, n in sorted(by_source.items(), key=lambda kv: -kv[1]):
                 print(f"  {source}: {n}")
 
-            for item in drop_items:
+            for item in drop:
                 db.delete(item)
             db.flush()
 
@@ -237,6 +242,11 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help="只统计不删除",
+    )
+    p_prune.add_argument(
+        "--keep-community",
+        action="store_true",
+        help="保留社区源中命中 AI 关键词的条目（默认只保留 AI 垂直信源）",
     )
     p_prune.set_defaults(func=cmd_prune_non_ai)
 

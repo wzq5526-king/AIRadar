@@ -150,6 +150,22 @@ MEDIA_PLATFORMS = {
     "geekpark",
 }
 
+# AI 垂直信源的可读名称集合。
+# 只有这些源的条目属于「专业 AI 资讯」，社区源命中关键词的多是蹭热点内容。
+AI_VERTICAL_SOURCES = {
+    "Hugging Face 博客",
+    "OpenAI 官方",
+    "Google AI 博客",
+    "GitHub AI & ML",
+    "arXiv cs.AI",
+    "arXiv cs.CL",
+    "arXiv cs.LG",
+    "机器之心",
+    "量子位",
+    "InfoQ",
+    "36氪",
+}
+
 
 def classify_source_tier(platform_id: str) -> str:
     """根据平台判断来源级别。"""
@@ -193,16 +209,25 @@ def _clean_summary(raw: str | None) -> str | None:
 
 
 def relevance_score(title: str, platform_id: str) -> float:
-    """给 AI 资讯打分：来源级别打底，标题关键词密度加成。
+    """给 AI 资讯打分：来源级别主导，关键词密度仅作微调。
 
     分值范围 0.1 - 1.0，用于资讯流排序。
+
+    设计要点：官方一手源（模型厂商、框架官方博客、arXiv）的内容价值
+    普遍高于社区讨论，所以来源级别给足权重差；关键词命中数只做
+    0.05 以内的微调，避免"标题里 AI 出现多次"的水货靠关键词密度虚高。
     """
     tier = classify_source_tier(platform_id)
-    base = {"official": 0.7, "verified": 0.6, "media": 0.5, "community": 0.4}[tier]
+    base = {
+        "official": 0.80,
+        "verified": 0.65,
+        "media": 0.55,
+        "community": 0.40,
+    }[tier]
     lowered = (title or "").lower()
     hits = sum(1 for keyword in AI_KEYWORDS if keyword in lowered)
-    # 命中越多说明越核心，但收益递减，避免单个长标题堆分
-    bonus = min(hits, 5) * 0.05
+    # 命中越多说明越核心，但收益递减，最多加 0.05
+    bonus = min(hits, 5) * 0.01
     return round(min(base + bonus, 1.0), 3)
 
 
