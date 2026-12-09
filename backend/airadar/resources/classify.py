@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import re
+
 # 分类键 → (中文名, 匹配关键词)
 # 关键词全部小写，匹配时对标题转小写后判断
 CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -39,6 +41,8 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
             "model release",
             "model training",
             "model weights",
+            "moe",
+            "mixture of experts",
             "大模型",
             "模型发布",
             "模型训练",
@@ -52,6 +56,7 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
         "框架",
         (
             "pytorch",
+            "torch",
             "tensorflow",
             "jax",
             "keras",
@@ -71,6 +76,10 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
             "kubeflow",
             "dspy",
             "vercel ai sdk",
+            "adapter",
+            "prompt2adapter",
+            "graph rag",
+            "rag",
             "framework",
             "library",
             "sdk",
@@ -91,8 +100,10 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
             "agent",
             "assistant",
             "copilot",
+            "codex",
             "automation",
             "workflow",
+            "profiling",
             "tool",
             "toolkit",
             "app",
@@ -130,6 +141,12 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
             "distillation",
             "throughput",
             "latency",
+            "trainium",
+            "inferentia",
+            "gaudi",
+            "accelerator",
+            "ai infrastructure",
+            "ai chip",
             "算力",
             "芯片",
             "显卡",
@@ -146,6 +163,7 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
             "arxiv",
             "preprint",
             "benchmark",
+            "bench",
             "evaluation",
             "study",
             "survey",
@@ -155,12 +173,32 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
             "state of the art",
             "ablation",
             "dataset",
+            "embedding",
+            "embeddings",
+            "post-training",
+            "pre-training",
+            "fine-tuning",
+            "finetuning",
+            "flop",
+            "flops",
+            "efficiency",
+            "provenance",
+            "alignment",
+            "reasoning",
+            "quantization",
+            "distillation",
+            "ai improvement",
+            "ai safety",
+            "ai security",
+            "post-training",
             "论文",
             "研究",
             "评测",
             "基准",
             "实验",
             "数据集",
+            "推理",
+            "微调",
         ),
     ),
     "product": (
@@ -173,9 +211,12 @@ CATEGORY_RULES: dict[str, tuple[str, tuple[str, ...]]] = {
             "released",
             "announce",
             "announced",
+            "announcing",
             "unveil",
-            "introducing",
+            "unveils",
+            "introduce",
             "introduces",
+            "introducing",
             "now available",
             "general availability",
             "ga ",
@@ -236,6 +277,20 @@ CATEGORY_LABELS: dict[str, str] = {
 DEFAULT_CATEGORY = "other"
 DEFAULT_LABEL = "其他"
 
+# 模型命名模式：形如 -7B、-27B、-70B、-405B、-E5、-8x7B、-1.5B。
+# 这类后缀是模型发布的强信号，关键词表覆盖不到，用正则补。
+_MODEL_NAME_PATTERN = re.compile(
+    r"-\d+(?:\.\d+)?b\b"  # -7B / -27B / -1.5B
+    r"|-\d+x\d+b\b"  # -8x7B
+    r"|-[a-z]\d+(?:-[a-z]\d+)*\b",  # -E5 / -E5-Large
+    re.IGNORECASE,
+)
+
+
+def _has_model_name_marker(text: str) -> bool:
+    """判断标题是否含模型命名后缀。"""
+    return bool(_MODEL_NAME_PATTERN.search(text))
+
 
 def classify_item(title: str, summary: str | None = None) -> list[str]:
     """判断一条资讯的类别。
@@ -255,6 +310,10 @@ def classify_item(title: str, summary: str | None = None) -> list[str]:
         count = sum(1 for kw in keywords if kw in normalized)
         if count:
             hits.append((key, count))
+
+    # 模型命名后缀是强信号，直接算一次命中
+    if _has_model_name_marker(title):
+        hits.append(("model", 1))
 
     if not hits:
         return [DEFAULT_CATEGORY]
