@@ -82,6 +82,9 @@ services:
     volumes:
       # 输出目录共享给 AIRadar，AIRadar 只读投影，不修改上游数据
       - /opt/airadar/vendor/trendradar/output:/app/output
+      # 配置以 bind mount 方式挂载：调整信源后重启容器即可生效，
+      # 不需要重建镜像（上游源码只读，不修改）
+      - /opt/airadar/vendor/trendradar/config:/app/config:ro
     networks:
       - airadar
     logging: *logging

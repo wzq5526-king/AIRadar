@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,6 +22,92 @@ from airadar.storage.models import Item
 
 logger = get_logger("trendradar")
 
+# AI 相关性判定：标题命中任一即视为 AI 领域资讯。
+# TrendRadar 侧已把信源收敛到 AI 垂直源，这里是第二道闸门，
+# 防止个别源混入的泛科技/社会新闻进入资讯流。
+AI_KEYWORDS = (
+    # 模型与厂商
+    "ai",
+    "artificial intelligence",
+    "machine learning",
+    "deep learning",
+    "neural network",
+    "llm",
+    "gpt",
+    "chatgpt",
+    "claude",
+    "gemini",
+    "llama",
+    "qwen",
+    "deepseek",
+    "mistral",
+    "mixtral",
+    "grok",
+    "kimi",
+    "moonshot",
+    "doubao",
+    "ernie",
+    "hunyuan",
+    "openai",
+    "anthropic",
+    "meta ai",
+    "nvidia",
+    "transformer",
+    "diffusion",
+    "multimodal",
+    "foundation model",
+    # 技术与工程
+    "fine-tun",
+    "fine tun",
+    "rag",
+    "inference",
+    "training",
+    "embedding",
+    "vector database",
+    "agent",
+    "mcp",
+    "copilot",
+    "prompt",
+    "context window",
+    "token",
+    "benchmark",
+    "reinforcement learning",
+    "rlhf",
+    "distillation",
+    "quantization",
+    "vllm",
+    "pytorch",
+    "tensorflow",
+    "langchain",
+    "llamaindex",
+    "transformers",
+    "diffusers",
+    "accelerate",
+    "peft",
+    "cuda",
+    "gpu",
+    "tpu",
+    # 中文
+    "人工智能",
+    "大模型",
+    "大語模型",
+    "机器学习",
+    "机器学习",
+    "深度学习",
+    "神经网络",
+    "智能体",
+    "多模态",
+    "推理模型",
+    "微调",
+    "预训练",
+    "开源模型",
+    "算力",
+    "芯片",
+    "英伟达",
+    "参数",
+    "算法",
+)
+
 # 平台 ID → 来源级别。官方/一手来源级别更高。
 OFFICIAL_PLATFORMS = {
     "openai",
@@ -32,6 +120,14 @@ OFFICIAL_PLATFORMS = {
     "arxiv",
     "hackernews",
     "hugging-face",
+    # RSS 源 ID（TrendRadar 的 rss feeds 用 id 标识平台）
+    "openai-news",
+    "google-ai",
+    "huggingface-blog",
+    "github-ai-ml",
+    "arxiv-ai",
+    "arxiv-cl",
+    "arxiv-lg",
 }
 
 VERIFIED_PLATFORMS = {
@@ -67,6 +163,49 @@ def classify_source_tier(platform_id: str) -> str:
     return "community"
 
 
+def is_ai_related(title: str, summary: str | None = None) -> bool:
+    """判断一条资讯是否属于 AI 领域。
+
+    只看标题命中 AI 关键词。摘要不参与判断——
+    RSS 摘要常含站点导航、版权声明等噪声，反而会引入误判。
+    """
+    if not title:
+        return False
+    lowered = title.lower()
+    return any(keyword in lowered for keyword in AI_KEYWORDS)
+
+
+def _clean_summary(raw: str | None) -> str | None:
+    """清洗 RSS 摘要。
+
+    RSS 摘要常带 HTML 标签和站点导航噪声，这里剥离标签并截断，
+    让学习卡生成能直接用这段摘要作为素材。
+    """
+    if not raw:
+        return None
+    text = re.sub(r"(?s)<(script|style).*?</\1>", " ", raw)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return None
+    return text[:600]
+
+
+def relevance_score(title: str, platform_id: str) -> float:
+    """给 AI 资讯打分：来源级别打底，标题关键词密度加成。
+
+    分值范围 0.1 - 1.0，用于资讯流排序。
+    """
+    tier = classify_source_tier(platform_id)
+    base = {"official": 0.7, "verified": 0.6, "media": 0.5, "community": 0.4}[tier]
+    lowered = (title or "").lower()
+    hits = sum(1 for keyword in AI_KEYWORDS if keyword in lowered)
+    # 命中越多说明越核心，但收益递减，避免单个长标题堆分
+    bonus = min(hits, 5) * 0.05
+    return round(min(base + bonus, 1.0), 3)
+
+
 def _parse_time(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -83,17 +222,16 @@ def _parse_time(value: str | None) -> datetime | None:
 
 
 def read_trendradar_items(db_dir: Path, days: int = 3) -> list[dict]:
-    """读取 TrendRadar 最近的新闻条目。
+    """读取 TrendRadar 最近的资讯条目。
 
-    TrendRadar 按天分库（output/news/YYYY-MM-DD.db），这里读取最近若干天的库。
+    TrendRadar 分两个存储：
+      - output/news/YYYY-MM-DD.db  热榜平台数据（news_items 表）
+      - output/rss/YYYY-MM-DD.db   RSS 订阅数据（rss_items 表，含 summary）
+
+    两者合并返回，platform_id 统一用平台/源 ID，source_name 存可读名称。
     日期按配置的时区（默认 Asia/Shanghai）计算，与 TrendRadar 的分库口径保持一致。
     """
     from airadar.core.config import get_settings
-
-    news_dir = db_dir / "news"
-    if not news_dir.is_dir():
-        logger.warning("trendradar.news_dir_missing", path=str(news_dir))
-        return []
 
     settings = get_settings()
     try:
@@ -106,60 +244,113 @@ def read_trendradar_items(db_dir: Path, days: int = 3) -> list[dict]:
 
     for offset in range(days):
         day = today - timedelta(days=offset)
-        db_path = news_dir / f"{day.strftime('%Y-%m-%d')}.db"
-        if not db_path.exists():
-            continue
-        try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            conn.row_factory = sqlite3.Row
-            query = """
-                SELECT n.id, n.title, n.url, n.platform_id, n.rank,
-                       n.first_crawl_time, n.last_crawl_time,
-                       p.name AS platform_name
-                FROM news_items n
-                LEFT JOIN platforms p ON p.id = n.platform_id
-                WHERE n.url IS NOT NULL AND n.url != ''
-                ORDER BY n.rank ASC
-            """
-            for row in conn.execute(query):
-                rows.append(
-                    {
-                        "external_item_id": f"trendradar:{row['id']}",
-                        "title": row["title"],
-                        "url": row["url"],
-                        "platform_id": row["platform_id"] or "unknown",
-                        "platform_name": row["platform_name"] or row["platform_id"] or "unknown",
-                        "rank": row["rank"] or 0,
-                        "published_at": _parse_time(row["last_crawl_time"]),
-                    }
-                )
-            conn.close()
-        except sqlite3.Error as exc:
-            logger.warning("trendradar.read_failed", path=str(db_path), error=str(exc))
+        stamp = day.strftime("%Y-%m-%d")
+        rows.extend(_read_news_db(db_dir / "news" / f"{stamp}.db"))
+        rows.extend(_read_rss_db(db_dir / "rss" / f"{stamp}.db"))
 
     return rows
 
 
-def sync_items(db: Session, db_dir: Path, days: int = 3) -> dict:
+def _read_news_db(db_path: Path) -> list[dict]:
+    """读取热榜平台数据（news_items 表）。"""
+    if not db_path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        query = """
+            SELECT n.id, n.title, n.url, n.platform_id, n.rank,
+                   n.first_crawl_time, n.last_crawl_time,
+                   p.name AS platform_name
+            FROM news_items n
+            LEFT JOIN platforms p ON p.id = n.platform_id
+            WHERE n.url IS NOT NULL AND n.url != ''
+            ORDER BY n.rank ASC
+        """
+        rows = [
+            {
+                "external_item_id": f"trendradar:news:{row['id']}",
+                "title": row["title"],
+                "summary": None,
+                "url": row["url"],
+                "platform_id": row["platform_id"] or "unknown",
+                "source_name": row["platform_name"] or row["platform_id"] or "unknown",
+                "rank": row["rank"] or 0,
+                "published_at": _parse_time(row["last_crawl_time"]),
+            }
+            for row in conn.execute(query)
+        ]
+        conn.close()
+        return rows
+    except sqlite3.Error as exc:
+        logger.warning("trendradar.news_read_failed", path=str(db_path), error=str(exc))
+        return []
+
+
+def _read_rss_db(db_path: Path) -> list[dict]:
+    """读取 RSS 订阅数据（rss_items 表，含 summary 正文摘要）。"""
+    if not db_path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        query = """
+            SELECT i.id, i.title, i.summary, i.url, i.feed_id, i.published_at,
+                   i.last_crawl_time, f.name AS feed_name
+            FROM rss_items i
+            LEFT JOIN rss_feeds f ON f.id = i.feed_id
+            WHERE i.url IS NOT NULL AND i.url != ''
+        """
+        rows = [
+            {
+                "external_item_id": f"trendradar:rss:{row['id']}",
+                "title": row["title"],
+                "summary": row["summary"],
+                "url": row["url"],
+                "platform_id": row["feed_id"] or "unknown",
+                "source_name": row["feed_name"] or row["feed_id"] or "unknown",
+                "rank": 0,
+                "published_at": _parse_time(row["published_at"]) or _parse_time(row["last_crawl_time"]),
+            }
+            for row in conn.execute(query)
+        ]
+        conn.close()
+        return rows
+    except sqlite3.Error as exc:
+        logger.warning("trendradar.rss_read_failed", path=str(db_path), error=str(exc))
+        return []
+
+
+def sync_items(db: Session, db_dir: Path, days: int = 3, ai_only: bool = True) -> dict:
     """把 TrendRadar 资讯投影到 AIRadar 的 items 表。
 
     同一 canonical_url 只保留一条记录，重复执行是幂等的。
+
+    ai_only=True 时只投影 AI 领域资讯（非 AI 条目计入 filtered），
+    这是资讯流「只要 AI 相关内容」的第二道闸门。
     """
     source_rows = read_trendradar_items(db_dir, days=days)
     created = 0
     updated = 0
     skipped = 0
+    filtered = 0
 
     for row in source_rows:
         canonical = canonicalize_url(row["url"])
-        if not canonical or canonical.startswith(("http://", "https://")) is False:
+        if not canonical or not canonical.startswith(("http://", "https://")):
             skipped += 1
+            continue
+
+        if ai_only and not is_ai_related(row["title"], row.get("summary")):
+            filtered += 1
             continue
 
         existing = db.execute(select(Item).where(Item.canonical_url == canonical)).scalar_one_or_none()
         tier = classify_source_tier(row["platform_id"])
-        # 排名越靠前，初始评分越高（0-1 之间）
-        score = max(0.1, 1.0 - min(row["rank"], 100) / 100.0)
+        score = relevance_score(row["title"], row["platform_id"])
+        # 排名靠前说明在源站更受关注，作为微调
+        rank_bonus = max(0.0, 0.05 - min(row["rank"], 20) * 0.0025)
+        score = round(min(score + rank_bonus, 1.0), 3)
 
         if existing is None:
             db.add(
@@ -168,8 +359,8 @@ def sync_items(db: Session, db_dir: Path, days: int = 3) -> dict:
                     title=row["title"],
                     url=row["url"],
                     canonical_url=canonical,
-                    summary=None,
-                    source=row["platform_name"],
+                    summary=_clean_summary(row.get("summary")),
+                    source=row["source_name"],
                     source_tier=tier,
                     published_at=row["published_at"],
                     score=score,
@@ -181,11 +372,20 @@ def sync_items(db: Session, db_dir: Path, days: int = 3) -> dict:
         else:
             existing.title = row["title"]
             existing.score = max(existing.score, score)
+            existing.source_tier = tier
+            if row.get("summary"):
+                existing.summary = _clean_summary(row["summary"])
             if row["published_at"]:
                 existing.published_at = row["published_at"]
             updated += 1
 
     db.commit()
-    result = {"read": len(source_rows), "created": created, "updated": updated, "skipped": skipped}
+    result = {
+        "read": len(source_rows),
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "filtered": filtered,
+    }
     logger.info("trendradar.synced", **result)
     return result
