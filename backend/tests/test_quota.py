@@ -14,6 +14,7 @@ from airadar.api.quota import (
 from airadar.core.errors import QuotaExceeded
 from airadar.storage.db import session_scope
 from airadar.storage.models import ResearchJob, UsageCounter
+from tests.secure_payload import login
 
 
 def test_quota_date_uses_configured_timezone():
@@ -111,13 +112,12 @@ def test_quota_release_returns_reservation(normal_user):
         reserve(db, normal_user, METRIC_LEARNING_CARD)
 
 
-def test_idempotent_research_reuses_existing_job(client: TestClient, normal_user, sample_item):
+def test_idempotent_research_reuses_existing_job(
+    client: TestClient, normal_user, sample_item, model_config
+):
     """相同问题重复点击不创建重复任务，也不重复扣配额。"""
-    login = client.post(
-        "/api/v1/auth/login",
-        json={"username": "alice", "password": "alice-password-123"},
-    ).json()
-    csrf = login["csrf_token"]
+    login_payload = login(client, "alice", "alice-password-123").json()
+    csrf = login_payload["csrf_token"]
     headers = {"X-CSRF-Token": csrf}
 
     payload = {"question": "这个版本的核心变化是什么？", "mode": "standard"}
@@ -138,10 +138,7 @@ def test_idempotent_research_reuses_existing_job(client: TestClient, normal_user
 
 
 def test_csrf_blocks_missing_header(client: TestClient, normal_user, sample_item):
-    client.post(
-        "/api/v1/auth/login",
-        json={"username": "alice", "password": "alice-password-123"},
-    )
+    login(client, "alice", "alice-password-123")
     response = client.post(
         f"/api/v1/items/{sample_item.id}/research", json={"question": "测试"}
     )

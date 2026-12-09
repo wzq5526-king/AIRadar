@@ -12,12 +12,12 @@ import hashlib
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from airadar.core.errors import LlmSchemaFailed
 from airadar.core.logging import get_logger
-from airadar.providers.contracts import SearchRequest, StructuredRequest
+from airadar.providers.contracts import FetchRequest, SearchRequest, StructuredRequest
 from airadar.providers.search import get_fetch_provider, get_search_provider
 from airadar.storage.models import (
     Entity,
@@ -31,7 +31,7 @@ from airadar.storage.models import (
 
 logger = get_logger("learning")
 
-GENERATOR_VERSION = "v1"
+GENERATOR_VERSION = "v2"
 
 CARD_STATUS_FLOW = {
     "idle": "resolving",
@@ -53,6 +53,8 @@ RESOURCE_KIND_HINTS = {
 class CardDraft(BaseModel):
     """模型输出的结构化草稿。只允许引用资源 ID。"""
 
+    overview: str = ""
+    why_it_matters: str = ""
     goals: list[str] = Field(default_factory=list)
     prerequisites: list[str] = Field(default_factory=list)
     steps: list[str] = Field(default_factory=list)
@@ -61,8 +63,20 @@ class CardDraft(BaseModel):
     recommended_questions: list[str] = Field(default_factory=list)
 
 
-def build_idempotency_key(user_id: int, item_id: int, profile_hash: str, snapshot: str) -> str:
-    raw = f"{user_id}|{item_id}|{profile_hash}|{GENERATOR_VERSION}|{snapshot}"
+def build_idempotency_key(
+    user_id: int,
+    item_id: int,
+    profile_hash: str,
+    snapshot: str,
+    *,
+    config_id: int = 0,
+    config_version: int = 0,
+    generation: int = 0,
+) -> str:
+    raw = (
+        f"{user_id}|{item_id}|{profile_hash}|{GENERATOR_VERSION}|{snapshot}|"
+        f"{config_id}|{config_version}|{generation}"
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -112,7 +126,7 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
                 candidates.setdefault(kind, existing)
                 continue
 
-            fetched = await fetch_provider.fetch(result.url)
+            fetched = await fetch_provider.fetch(FetchRequest(url=result.url))
             if fetched.status_code != 200 or not fetched.content:
                 continue
 
@@ -140,20 +154,31 @@ def build_card_prompt(item: Item, entities: list[str], resources: list[Resource]
     ) or "（本次未找到可验证的资源）"
 
     system_prompt = (
-        "你是 AIRadar 的学习规划助手。你只能基于给定资讯与已验证资源生成学习卡。"
+        "你是 AIRadar 的快速入门学习规划助手。你只能基于给定资讯与已验证资源生成学习卡。"
         "严格规则：1) 只允许在 resource_ids 中列出给定资源的 id，禁止编造任何 URL；"
         "2) 内容必须围绕当前这条资讯，不得输出通用模板；"
-        "3) 只输出 JSON，字段为 goals、prerequisites、steps、practices、resource_ids、recommended_questions；"
-        "4) goals 2-4 条，prerequisites 1-4 条，steps 3-6 条，practices 1-3 条，"
-        "resource_ids 从给定资源 id 中选择 2-8 个，recommended_questions 2-3 条。"
+        "3) 只输出 JSON，字段为 overview、why_it_matters、goals、prerequisites、steps、practices、resource_ids、recommended_questions；"
+        "4) overview 说明这次发生了什么，why_it_matters 说明为什么值得关注；"
+        "goals 2-4 条，prerequisites 1-4 条，steps 3-6 个学习/操作步骤，practices 1-3 条，"
+        "每个实践都必须包含可完成的小任务和明确验收标准；"
+        "resource_ids 从给定资源 id 中选择 0-8 个，recommended_questions 2-3 条。"
+        "没有资源时保留空列表并说明原因，不得用无关链接补齐。"
     )
+    type_guidance = {
+        "model": "重点说明能力、与旧版差异、适用场景、调用或试用。",
+        "agent_tool": "重点说明问题定位、安装、配置，并跑通一个任务。",
+        "workflow": "重点说明核心节点、最小工作流和结果验证。",
+        "research": "重点说明研究问题、方法、结论、局限和可选复现。",
+    }.get(item.primary_type, "重点帮助用户在 10–20 分钟内理解资讯并完成一个小实践。")
     user_prompt = (
         f"资讯标题：{item.title}\n"
+        f"内容类型：{item.primary_type}；事件类型：{item.event_type}\n"
         f"来源：{item.source}（级别 {item.source_tier}）\n"
         f"摘要：{item.summary or '无'}\n"
         f"识别到的实体：{', '.join(entities) or '无'}\n"
+        f"类型化学习要求：{type_guidance}\n"
         f"可引用资源（只能引用这些 id）：\n{resource_block}\n\n"
-        "请生成针对这条资讯的学习卡。"
+        "请生成针对这条资讯的快速入门学习卡，不要扩写成长篇全网研究。"
     )
     return system_prompt, user_prompt
 
@@ -161,45 +186,61 @@ def build_card_prompt(item: Item, entities: list[str], resources: list[Resource]
 async def generate_card(
     db: Session, user: User, item: Item, *, regenerate: bool = False
 ) -> tuple[LearningCard, bool]:
-    """生成或复用学习卡。返回 (卡片, 是否复用)。"""
-    from airadar.api.quota import METRIC_LEARNING_CARD, release, reserve
-    from airadar.providers.llm import get_llm_provider
+    """生成或复用学习卡；配置版本、资源版本和生成代数共同决定幂等键。"""
+    from airadar.api.quota import METRIC_LEARNING_CARD, commit_usage, release, reserve
+    from airadar.providers.model_config import get_configured_llm_provider
 
+    llm, config = await get_configured_llm_provider(db)
     profile_hash = "default"
     snapshot = resource_snapshot_version(db, item.id)
-    idempotency_key = build_idempotency_key(user.id, item.id, profile_hash, snapshot)
-
-    if not regenerate:
-        existing = db.execute(
-            select(LearningCard).where(LearningCard.idempotency_key == idempotency_key)
-        ).scalar_one_or_none()
-        if existing is not None:
-            if existing.status == "ready":
-                return existing, True
-            if existing.status == "failed":
-                existing.status = "idle"
-                existing.error = None
-
+    generation = 0
+    if regenerate:
+        generation = (
+            db.execute(
+                select(func.max(LearningCard.generation)).where(
+                    LearningCard.user_id == user.id, LearningCard.item_id == item.id
+                )
+            ).scalar_one()
+            or 0
+        ) + 1
+    idempotency_key = build_idempotency_key(
+        user.id,
+        item.id,
+        profile_hash,
+        snapshot,
+        config_id=config.id,
+        config_version=config.config_version,
+        generation=generation,
+    )
     card = db.execute(
         select(LearningCard).where(LearningCard.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
-    if card is None:
-        # 预占配额与创建记录在同一事务中
+    if not regenerate and card is not None and (
+        card.status == "ready" or card.status not in {"idle", "failed"}
+    ):
+        return card, True
+
+    should_reserve = card is None or card.status == "failed"
+    if should_reserve:
         reserve(db, user, METRIC_LEARNING_CARD)
+    if card is None:
         card = LearningCard(
             user_id=user.id,
             item_id=item.id,
             profile_hash=profile_hash,
-            status="resolving",
             generator_version=GENERATOR_VERSION,
-            resource_snapshot_version=snapshot,
             idempotency_key=idempotency_key,
         )
         db.add(card)
         db.flush()
-    else:
-        card.status = "resolving"
-        card.error = None
+    card.status = "resolving"
+    card.error = None
+    card.resource_snapshot_version = snapshot
+    card.model_config_id = config.id
+    card.model_config_version = config.config_version
+    card.model_name = config.fast_model
+    card.generation = generation
+    billable_started = False
 
     try:
         entity_rows = (
@@ -216,12 +257,43 @@ async def generate_card(
 
         card.status = "searching"
         resources = await discover_resources(db, item, entity_names)
+        for resource in resources:
+            link = db.execute(
+                select(ResourceLink).where(
+                    ResourceLink.resource_id == resource.id,
+                    ResourceLink.item_id == item.id,
+                    ResourceLink.relation == "learning_resource",
+                )
+            ).scalar_one_or_none()
+            if link is None:
+                db.add(
+                    ResourceLink(
+                        resource_id=resource.id,
+                        item_id=item.id,
+                        relation="learning_resource",
+                        confidence=resource.confidence,
+                        rank_score=resource.confidence,
+                        rank_reason="学习资源搜索与抓取验证",
+                    )
+                )
+        db.flush()
+        snapshot = resource_snapshot_version(db, item.id)
+        card.resource_snapshot_version = snapshot
+        card.idempotency_key = build_idempotency_key(
+            user.id,
+            item.id,
+            profile_hash,
+            snapshot,
+            config_id=config.id,
+            config_version=config.config_version,
+            generation=generation,
+        )
 
         card.status = "ranking"
         system_prompt, user_prompt = build_card_prompt(item, entity_names, resources)
 
         card.status = "generating"
-        llm = get_llm_provider()
+        billable_started = True
         result = await llm.generate_structured(
             request=StructuredRequest(
                 system_prompt=system_prompt,
@@ -239,6 +311,8 @@ async def generate_card(
         # 只接受确实存在于本次资源集合中的 ID，杜绝编造
         filtered_ids = [rid for rid in draft.resource_ids if rid in valid_ids]
 
+        card.overview = draft.overview
+        card.why_it_matters = draft.why_it_matters
         card.goals = draft.goals
         card.prerequisites = draft.prerequisites
         card.steps = draft.steps
@@ -246,6 +320,7 @@ async def generate_card(
         card.resource_ids = filtered_ids
         card.recommended_questions = draft.recommended_questions
         card.status = "ready"
+        commit_usage(db, user, METRIC_LEARNING_CARD)
         db.commit()
         db.refresh(card)
         return card, False
@@ -253,8 +328,11 @@ async def generate_card(
         card.status = "failed"
         card.error = str(exc)[:500]
         db.commit()
-        # 未产生外部计费调用，返还预占
-        release(db, user, METRIC_LEARNING_CARD)
+        # 只有尚未进入外部计费调用时才返还预占
+        if not billable_started:
+            release(db, user, METRIC_LEARNING_CARD)
+        else:
+            commit_usage(db, user, METRIC_LEARNING_CARD)
         db.commit()
         logger.warning("learning.failed", item_id=item.id, error=str(exc))
         raise

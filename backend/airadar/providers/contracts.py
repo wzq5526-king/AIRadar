@@ -90,13 +90,20 @@ class ResearchHandle(BaseModel):
     provider: str = "gpt-researcher"
 
 
+class ResearchSource(BaseModel):
+    url: str
+    title: str
+    snippet: str | None = None
+    content: str = ""
+
+
 class ResearchStatus(BaseModel):
     status: str
     progress: float = 0.0
     stage: str | None = None
     report: str | None = None
     error: str | None = None
-    sources: list[str] = Field(default_factory=list)
+    sources: list[ResearchSource] = Field(default_factory=list)
 
 
 class CancelResult(BaseModel):

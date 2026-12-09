@@ -6,12 +6,11 @@ from fastapi.testclient import TestClient
 
 from airadar.storage.db import session_scope
 from airadar.storage.models import LearningCard, ResearchJob
+from tests.secure_payload import login
 
 
 def _login(client: TestClient, username: str, password: str):
-    response = client.post(
-        "/api/v1/auth/login", json={"username": username, "password": password}
-    )
+    response = login(client, username, password)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -29,11 +28,25 @@ def test_login_and_me(client: TestClient, admin_user):
 
 
 def test_login_with_wrong_password(client: TestClient, admin_user):
-    response = client.post(
-        "/api/v1/auth/login", json={"username": "admin", "password": "wrong-password"}
-    )
+    response = login(client, "admin", "wrong-password")
     assert response.status_code == 401
     assert response.json()["code"] == "INVALID_CREDENTIALS"
+
+
+def test_login_rejects_plaintext_password(client: TestClient, admin_user):
+    response = client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": "admin-password-123"}
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+def test_challenge_endpoint_is_rate_limited(client: TestClient):
+    for _ in range(20):
+        response = client.post("/api/v1/security/challenges", json={"purpose": "login"})
+        assert response.status_code == 201
+    response = client.post("/api/v1/security/challenges", json={"purpose": "login"})
+    assert response.status_code == 429
 
 
 def test_protected_endpoint_requires_login(client: TestClient):
@@ -90,9 +103,7 @@ def test_disabled_user_session_is_revoked(client: TestClient, admin_user):
     )
 
     client.post("/api/v1/auth/logout", headers=admin_headers)
-    response = client.post(
-        "/api/v1/auth/login", json={"username": "dave", "password": "dave-pass-1234"}
-    )
+    response = login(client, "dave", "dave-pass-1234")
     assert response.status_code == 403
     assert response.json()["code"] == "ACCOUNT_DISABLED"
 

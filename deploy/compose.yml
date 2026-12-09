@@ -34,6 +34,7 @@ services:
       EVIDENCE_DIR: /data/evidence
       CACHE_DIR: /data/cache
       REPORT_DIR: /data/reports
+      TRANSPORT_PRIVATE_KEY_FILE: /data/security/transport_x25519_private.key
     volumes:
       # 使用宿主机目录而非命名卷：容器以 uid 10001 运行，
       # 命名卷默认属 root，会导致 /data 下无法创建文件。
@@ -57,6 +58,7 @@ services:
       EVIDENCE_DIR: /data/evidence
       CACHE_DIR: /data/cache
       REPORT_DIR: /data/reports
+      TRANSPORT_PRIVATE_KEY_FILE: /data/security/transport_x25519_private.key
     volumes:
       - /opt/airadar/data:/data
       # TrendRadar 采集产物（只读投影，不修改上游）

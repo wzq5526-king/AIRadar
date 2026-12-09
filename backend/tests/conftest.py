@@ -15,6 +15,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{Path(tmp_dir) / 'test.db'}"
 os.environ["EVIDENCE_DIR"] = str(Path(tmp_dir) / "evidence")
 os.environ["CACHE_DIR"] = str(Path(tmp_dir) / "cache")
 os.environ["REPORT_DIR"] = str(Path(tmp_dir) / "reports")
+os.environ["TRANSPORT_PRIVATE_KEY_FILE"] = str(Path(tmp_dir) / "security" / "transport.key")
 os.environ["LLM_BASE_URL"] = ""
 os.environ["LLM_API_KEY"] = ""
 
@@ -23,7 +24,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from airadar.api.security import hash_password  # noqa: E402
 from airadar.storage.db import get_engine, init_db, session_scope  # noqa: E402
-from airadar.storage.models import Base, Item, User  # noqa: E402
+from airadar.storage.models import Base, Item, ModelConfig, User  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +90,23 @@ def second_user() -> User:
         db.add(user)
         db.flush()
         return user
+
+
+@pytest.fixture
+def model_config() -> ModelConfig:
+    with session_scope() as db:
+        config = ModelConfig(
+            name="test-default",
+            base_url="https://llm.example.com",
+            api_key="sk-test-default",
+            fast_model="fast-v1",
+            research_model="research-v1",
+            enabled=True,
+            is_default=True,
+        )
+        db.add(config)
+        db.flush()
+        return config
 
 
 @pytest.fixture

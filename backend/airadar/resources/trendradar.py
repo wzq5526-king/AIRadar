@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from airadar.core.logging import get_logger
 from airadar.providers.search import canonicalize_url
 from airadar.resources.classify import category_labels, classify_item
+from airadar.resources.dimensions import actionability_score, classify_dimensions, freshness_score
 from airadar.storage.models import Item
 
 logger = get_logger("trendradar")
@@ -444,6 +445,10 @@ def sync_items(
         # 分类：判断这条资讯属于技术/模型/框架等哪一类
         categories = classify_item(row["title"])
         tags = category_labels(categories)
+        summary = _clean_summary(row.get("summary"))
+        dimensions = classify_dimensions(row["title"], summary, row["platform_id"])
+        utility = actionability_score(row["title"], summary)
+        freshness = freshness_score(row["published_at"])
 
         if existing is None:
             db.add(
@@ -452,10 +457,18 @@ def sync_items(
                     title=row["title"],
                     url=row["url"],
                     canonical_url=canonical,
-                    summary=_clean_summary(row.get("summary")),
+                    summary=summary,
                     source=row["source_name"],
                     source_tier=tier,
                     published_at=row["published_at"],
+                    primary_type=dimensions.primary_type,
+                    event_type=dimensions.event_type,
+                    version=dimensions.version,
+                    source_authority_score=score,
+                    actionability_score=utility,
+                    freshness_score=freshness,
+                    first_seen_at=datetime.now(UTC),
+                    last_seen_at=datetime.now(UTC),
                     score=score,
                     tags=tags,
                     categories=categories,
@@ -471,6 +484,13 @@ def sync_items(
             existing.source_tier = tier
             existing.categories = categories
             existing.tags = tags
+            existing.primary_type = dimensions.primary_type
+            existing.event_type = dimensions.event_type
+            existing.version = dimensions.version
+            existing.source_authority_score = score
+            existing.actionability_score = utility
+            existing.freshness_score = freshness
+            existing.last_seen_at = datetime.now(UTC)
             if row.get("summary"):
                 existing.summary = _clean_summary(row["summary"])
             if row["published_at"]:

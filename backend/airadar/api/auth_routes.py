@@ -32,6 +32,7 @@ from airadar.api.security import (
 )
 from airadar.core.config import get_settings
 from airadar.core.errors import ConflictError, UserNotFound
+from airadar.core.transport import decrypt_payload
 from airadar.storage.models import QuotaPolicy, User
 
 router = APIRouter(tags=["auth"])
@@ -42,7 +43,14 @@ def login(
     payload: LoginRequest, request: Request, response: Response, db: Session = Depends(db_session)
 ) -> MeOut:
     settings = get_settings()
-    user = authenticate(db, payload.username, payload.password)
+    password = decrypt_payload(
+        db,
+        payload.password_encrypted,
+        purpose="login",
+        method=request.method,
+        path=request.url.path,
+    )
+    user = authenticate(db, payload.username, password)
     record, token = create_session(db, user)
     db.commit()
 

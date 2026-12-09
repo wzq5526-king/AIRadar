@@ -13,11 +13,11 @@ import contextlib
 import signal
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from airadar.core.config import get_settings
 from airadar.core.logging import configure_logging, get_logger
-from airadar.research.service import record_event
+from airadar.research.service import STAGES, persist_research_result, record_event
 from airadar.storage.db import session_scope
 from airadar.storage.models import Item, ResearchJob
 
@@ -34,15 +34,25 @@ async def claim_job(worker_id: str) -> ResearchJob | None:
     with session_scope() as db:
         job = db.execute(
             select(ResearchJob)
-            .where(ResearchJob.status == "queued")
+            .where(
+                or_(
+                    ResearchJob.status == "queued",
+                    (ResearchJob.status.in_(STAGES))
+                    & (ResearchJob.lease_expires_at.is_not(None))
+                    & (ResearchJob.lease_expires_at <= now),
+                )
+            )
             .order_by(ResearchJob.id)
             .limit(1)
         ).scalar_one_or_none()
         if job is None:
             return None
 
-        # 租约过期的任务可以重新领取
-        if job.lease_expires_at is not None and job.lease_expires_at > now:
+        # SQLite 返回 naive datetime；与会话过期校验保持一致，显式补齐 UTC。
+        lease_expires_at = job.lease_expires_at
+        if lease_expires_at is not None and lease_expires_at.tzinfo is None:
+            lease_expires_at = lease_expires_at.replace(tzinfo=UTC)
+        if lease_expires_at is not None and lease_expires_at > now:
             return None
 
         job.status = "planning"
@@ -56,67 +66,102 @@ async def claim_job(worker_id: str) -> ResearchJob | None:
 
 
 async def run_job(job: ResearchJob, worker_id: str) -> None:
-    """执行一个深研任务。"""
+    """执行深研并持久化报告、证据和引用；运行中任务不切换模型配置。"""
+    from airadar.api.quota import METRIC_RESEARCH, commit_usage, release
+    from airadar.providers.contracts import ResearchRequest
+    from airadar.providers.model_config import resolve_model_config
+    from airadar.providers.research import get_research_provider
+    from airadar.storage.models import User
+
     settings = get_settings()
     logger.info("worker.job_started", job_id=job.id, user_id=job.user_id, attempt=job.attempt)
+    billable_started = False
 
     try:
-        from airadar.providers.research import get_research_provider
-
+        with session_scope() as db:
+            config = resolve_model_config(
+                db, config_id=job.model_config_id, config_version=job.model_config_version
+            )
+            model_config = {
+                "provider_type": config.provider_type,
+                "base_url": config.base_url,
+                "api_key": config.api_key,
+                "research_model": config.research_model,
+                "config_id": config.id,
+                "config_version": config.config_version,
+            }
         provider = get_research_provider()
-        request = __import__(
-            "airadar.providers.contracts", fromlist=["ResearchRequest"]
-        ).ResearchRequest(
+        request = ResearchRequest(
             question=job.question,
+            mode=job.mode,
             max_pages=job.budget.get("max_pages", settings.budget_max_pages),
             max_searches=job.budget.get("max_searches", settings.budget_max_searches),
             max_duration_seconds=job.budget.get(
                 "max_duration_seconds", settings.budget_max_duration_seconds
             ),
+            context={"model_config": model_config},
         )
         handle = await provider.start(request)
+        billable_started = True
 
         with session_scope() as db:
             current = db.get(ResearchJob, job.id)
             if current is not None:
                 current.provider_job_id = handle.provider_job_id
                 current.heartbeat_at = datetime.now(UTC)
+                user = db.get(User, current.user_id)
+                if user is not None:
+                    commit_usage(db, user, METRIC_RESEARCH)
                 db.commit()
 
         while True:
-            await asyncio.sleep(HEARTBEAT_SECONDS)
             status = await provider.get_status(handle)
             with session_scope() as db:
                 current = db.get(ResearchJob, job.id)
-                if current is None:
+                if current is None or current.status == "cancelled":
                     return
                 current.heartbeat_at = datetime.now(UTC)
-                current.lease_expires_at = datetime.now(UTC) + timedelta(
-                    seconds=LEASE_SECONDS
-                )
-                if status.status in ("succeeded", "failed", "cancelled"):
+                current.lease_expires_at = datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)
+                current.progress = status.progress
+                if status.stage:
+                    if current.current_stage != status.stage:
+                        record_event(db, current.user_id, current.id, status.stage, "running")
+                    current.current_stage = status.stage
+                    if status.stage in STAGES:
+                        current.status = status.stage
+                if status.status == "succeeded":
+                    persist_research_result(db, current, status)
+                    db.commit()
+                    logger.info("worker.job_finished", job_id=job.id, status=current.status)
+                    return
+                if status.status in ("failed", "cancelled"):
                     current.status = status.status
+                    current.current_stage = status.status
                     current.error = status.error
                     current.lease_owner = None
                     current.lease_expires_at = None
                     record_event(db, current.user_id, current.id, current.status, status.status)
                     db.commit()
-                    logger.info(
-                        "worker.job_finished",
-                        job_id=job.id,
-                        status=status.status,
-                    )
+                    logger.info("worker.job_finished", job_id=job.id, status=status.status)
                     return
                 db.commit()
+            await asyncio.sleep(HEARTBEAT_SECONDS)
     except Exception as exc:  # noqa: BLE001
         logger.warning("worker.job_failed", job_id=job.id, error=str(exc))
         with session_scope() as db:
             current = db.get(ResearchJob, job.id)
             if current is not None:
                 current.status = "failed"
+                current.current_stage = "failed"
                 current.error = str(exc)[:500]
                 current.lease_owner = None
                 current.lease_expires_at = None
+                user = db.get(User, current.user_id)
+                if user is not None:
+                    if billable_started:
+                        commit_usage(db, user, METRIC_RESEARCH)
+                    else:
+                        release(db, user, METRIC_RESEARCH)
                 record_event(db, current.user_id, current.id, "failed", "failed", error=str(exc)[:500])
                 db.commit()
 
@@ -149,6 +194,26 @@ async def sync_trendradar_periodically(worker_id: str, interval_seconds: int = 9
         await asyncio.sleep(60)
 
 
+async def sync_dynamic_tracking_periodically() -> None:
+    """消费数据库中的实体规则与信源；不同任务独立记录失败和空结果。"""
+    from airadar.providers.search import get_search_provider
+    from airadar.resources.tracking import (
+        ensure_seed_tracking,
+        run_due_sources,
+        run_due_watch_rules,
+    )
+
+    with session_scope() as db:
+        ensure_seed_tracking(db)
+    while True:
+        try:
+            await run_due_sources(session_scope)
+            await run_due_watch_rules(session_scope, get_search_provider())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worker.dynamic_tracking_failed", error=str(exc))
+        await asyncio.sleep(60)
+
+
 async def main() -> None:
     configure_logging("INFO")
     settings = get_settings()
@@ -166,8 +231,9 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop_event.set)
 
-    # 资讯同步与深研任务并行运行
+    # 资讯同步、数据库动态追踪与深研任务并行运行
     sync_task = asyncio.create_task(sync_trendradar_periodically(worker_id))
+    tracking_task = asyncio.create_task(sync_dynamic_tracking_periodically())
 
     try:
         while not stop_event.is_set():
@@ -179,8 +245,11 @@ async def main() -> None:
             await run_job(job, worker_id)
     finally:
         sync_task.cancel()
+        tracking_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sync_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await tracking_task
 
     logger.info("worker.stop", worker_id=worker_id)
 

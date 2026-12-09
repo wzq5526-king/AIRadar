@@ -69,6 +69,27 @@ docker compose -f deploy/compose.yml run --rm --no-deps airadar-api \
   python -m airadar.cli init-admin --username admin
 ```
 
+## 当前迭代能力
+
+- 资讯按 `primary_type` 与 `event_type` 分类，支持频道、全量筛选、URL 恢复和可解释推荐。
+- 实体、别名、追踪规则、信源、个人订阅与候选审核均由数据库驱动；Coze/Dify 仅是初始种子。
+- 学习卡用于 10–20 分钟快速入门，深研用于带证据地回答具体问题；报告、证据和引用一致性决定任务状态。
+- 管理员可维护模型配置并显式测试连接。运行中任务保留原配置版本，新任务使用最新默认配置。
+- 登录密码和模型 API Key 使用一次性 libsodium SealedBox 信封，密码仍以 Argon2id 哈希保存。
+
+> **安全边界：** SealedBox 不等同 HTTPS。纯 HTTP 仅限受控内网、VPN 或临时内测，并配合 Nginx IP 白名单、短会话与限流；公网正式开放仍需 CA 或自签名证书 HTTPS。模型 API Key 永不回显、不会写入前端持久存储。
+
+### SealedBox 密钥轮换
+
+```bash
+# 新挑战立即使用新 kid；旧挑战只在短过渡期内可解密
+python -m airadar.cli rotate-transport-key
+# 清理已没有未过期、未使用挑战的旧私钥
+python -m airadar.cli prune-transport-keys
+```
+
+GPT Researcher 必须在任务响应中返回匹配的 `model_config_applied.config_id/config_version`。未确认时 AIRadar 会尽力取消上游任务并明确报配置不可用，不会静默回退到旧环境变量；真实服务适配与连通性需要单独验收。
+
 ## 部署与运维文档
 
 - 需求基线：`docs/AIRadar_PRD.md`

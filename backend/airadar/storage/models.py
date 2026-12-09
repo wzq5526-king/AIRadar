@@ -106,6 +106,47 @@ class UsageCounter(Base):
 
 
 # --------------------------------------------------------------------------
+# 字段级安全传输与动态模型配置
+# --------------------------------------------------------------------------
+class TransportChallenge(Base):
+    __tablename__ = "transport_challenges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kid: Mapped[str] = mapped_column(String(64), index=True)
+    challenge_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(32), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ModelConfig(Base):
+    __tablename__ = "model_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    provider_type: Mapped[str] = mapped_column(String(32), default="openai_compatible")
+    base_url: Mapped[str] = mapped_column(String(1024))
+    api_key: Mapped[str] = mapped_column(Text)
+    fast_model: Mapped[str] = mapped_column(String(255))
+    research_model: Mapped[str] = mapped_column(String(255))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    timeout_seconds: Mapped[float] = mapped_column(default=60.0)
+    max_retries: Mapped[int] = mapped_column(Integer, default=2)
+    config_version: Mapped[int] = mapped_column(Integer, default=1)
+    last_test_status: Mapped[str] = mapped_column(String(24), default="untested")
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+# --------------------------------------------------------------------------
 # 全局共享的资讯与资源
 # --------------------------------------------------------------------------
 class Item(Base):
@@ -122,6 +163,16 @@ class Item(Base):
     source: Mapped[str] = mapped_column(String(128), index=True)
     source_tier: Mapped[str] = mapped_column(String(16), default="unknown")
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    primary_type: Mapped[str] = mapped_column(String(32), default="other", index=True)
+    event_type: Mapped[str] = mapped_column(String(32), default="other", index=True)
+    version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_authority_score: Mapped[float] = mapped_column(default=0.0)
+    actionability_score: Mapped[float] = mapped_column(default=0.0)
+    freshness_score: Mapped[float] = mapped_column(default=0.0)
+    official_mirror: Mapped[bool] = mapped_column(Boolean, default=False)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     score: Mapped[float] = mapped_column(default=0.0, index=True)
     tags: Mapped[list] = mapped_column(JSON, default=list)
     upstream_version: Mapped[str | None] = mapped_column(String(64))
@@ -137,8 +188,135 @@ class Entity(Base):
     name: Mapped[str] = mapped_column(String(255))
     aliases: Mapped[list] = mapped_column(JSON, default=list)
     version: Mapped[str | None] = mapped_column(String(64))
+    official_homepage: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    docs_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    github_repo: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="active", index=True)
+    origin: Mapped[str] = mapped_column(String(24), default="manual")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    metadata_schema_version: Mapped[int] = mapped_column(Integer, default=1)
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class EntityWatchRule(Base):
+    __tablename__ = "entity_watch_rules"
+    __table_args__ = (
+        UniqueConstraint("entity_id", "rule_type", "rule_value", name="uq_entity_watch_rule"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), index=True)
+    rule_type: Mapped[str] = mapped_column(String(32))
+    rule_value: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    poll_interval_seconds: Mapped[int] = mapped_column(Integer, default=7200)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    daily_search_budget: Mapped[int] = mapped_column(Integer, default=10)
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+
+
+class SourceRegistry(Base):
+    __tablename__ = "source_registry"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), unique=True)
+    adapter_type: Mapped[str] = mapped_column(String(32))
+    url: Mapped[str] = mapped_column(String(1024))
+    source_tier: Mapped[str] = mapped_column(String(16), default="unknown")
+    default_primary_type: Mapped[str] = mapped_column(String(32), default="other")
+    poll_interval_seconds: Mapped[int] = mapped_column(Integer, default=1800)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class SourceSyncState(Base):
+    __tablename__ = "source_sync_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(
+        ForeignKey("source_registry.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    cursor: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_item_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_sync_status: Mapped[str] = mapped_column(String(24), default="never")
+
+
+class EntityCandidate(Base):
+    __tablename__ = "entity_candidates"
+    __table_args__ = (
+        UniqueConstraint("name", "github_repo", name="uq_entity_candidate_repo"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), index=True)
+    candidate_type: Mapped[str] = mapped_column(String(32))
+    aliases: Mapped[list] = mapped_column(JSON, default=list)
+    confidence: Mapped[float] = mapped_column(default=0.0)
+    official_homepage: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    github_repo: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    evidence_links: Mapped[list] = mapped_column(JSON, default=list)
+    first_source_item_id: Mapped[int | None] = mapped_column(
+        ForeignKey("items.id", ondelete="SET NULL"), nullable=True
+    )
+    related_item_count: Mapped[int] = mapped_column(Integer, default=1)
+    independent_source_count: Mapped[int] = mapped_column(Integer, default=1)
+    heat_signals: Mapped[dict] = mapped_column(JSON, default=dict)
+    heat_score: Mapped[float] = mapped_column(default=0.0)
+    heat_calculated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    merged_entity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("entities.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class UserSubscription(Base):
+    __tablename__ = "user_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "entity_id", name="uq_user_subscription_entity"),
+        UniqueConstraint("user_id", "keyword", name="uq_user_subscription_keyword"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    entity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("entities.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    keyword: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    relation: Mapped[str] = mapped_column(String(16), default="include")
+    content_types: Mapped[list] = mapped_column(JSON, default=list)
+    notify: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class UserFeedPreference(Base):
+    __tablename__ = "user_feed_preferences"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    filters: Mapped[dict] = mapped_column(JSON, default=dict)
+    content_types: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class ItemEntity(Base):
@@ -206,6 +384,8 @@ class LearningCard(Base):
     item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), index=True)
     profile_hash: Mapped[str] = mapped_column(String(64), default="default")
     status: Mapped[str] = mapped_column(String(24), default="idle", index=True)
+    overview: Mapped[str | None] = mapped_column(Text, nullable=True)
+    why_it_matters: Mapped[str | None] = mapped_column(Text, nullable=True)
     goals: Mapped[list] = mapped_column(JSON, default=list)
     prerequisites: Mapped[list] = mapped_column(JSON, default=list)
     steps: Mapped[list] = mapped_column(JSON, default=list)
@@ -214,6 +394,12 @@ class LearningCard(Base):
     recommended_questions: Mapped[list] = mapped_column(JSON, default=list)
     generator_version: Mapped[str] = mapped_column(String(32), default="v1")
     resource_snapshot_version: Mapped[str] = mapped_column(String(64), default="0")
+    model_config_id: Mapped[int | None] = mapped_column(
+        ForeignKey("model_configs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    model_config_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    generation: Mapped[int] = mapped_column(Integer, default=0)
     idempotency_key: Mapped[str] = mapped_column(String(255), index=True)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -241,6 +427,14 @@ class ResearchJob(Base):
     budget: Mapped[dict] = mapped_column(JSON, default=dict)
     provider: Mapped[str] = mapped_column(String(32), default="gpt-researcher")
     provider_job_id: Mapped[str | None] = mapped_column(String(128))
+    model_config_id: Mapped[int | None] = mapped_column(
+        ForeignKey("model_configs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    model_config_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    research_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    progress: Mapped[float] = mapped_column(default=0.0)
+    current_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    upstream_cancel_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(255), index=True)
     lease_owner: Mapped[str | None] = mapped_column(String(64))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

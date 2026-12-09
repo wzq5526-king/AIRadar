@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { apiFetch, ApiError } from '../lib/api'
+import MarkdownReport from '../components/MarkdownReport'
 import { useQuota, useSession } from '../lib/session'
 import type {
   ItemDetailOut,
@@ -48,11 +49,14 @@ const STATUS_LABEL: Record<string, string> = {
   verifying: '校验中',
   writing: '撰写中',
   succeeded: '已完成',
+  partial: '部分完成',
+  incomplete: '证据不完整',
   cancelled: '已取消',
 }
 
 export default function ItemDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const location = useLocation()
   const itemId = Number(id)
   const { refreshQuota } = useSession()
   const quota = useQuota()
@@ -83,7 +87,7 @@ export default function ItemDetailPage() {
             `/research-jobs/${payload.latest_research_job_id}`,
           )
           if (!cancelled) setJob(jobPayload)
-          if (jobPayload.job.status === 'succeeded') {
+          if (['succeeded', 'partial', 'incomplete'].includes(jobPayload.job.status)) {
             const reportPayload = await apiFetch<ReportOut>(
               `/research-jobs/${payload.latest_research_job_id}/report`,
             )
@@ -102,34 +106,32 @@ export default function ItemDetailPage() {
     }
   }, [itemId])
 
-  const pollJob = useCallback(
-    async (jobId: number) => {
-      try {
-        const payload = await apiFetch<ResearchJobDetailOut>(`/research-jobs/${jobId}`)
-        setJob(payload)
-        if (payload.job.status === 'succeeded') {
-          const reportPayload = await apiFetch<ReportOut>(`/research-jobs/${jobId}/report`)
-          setReport(reportPayload)
-          return
-        }
-        if (['failed', 'cancelled'].includes(payload.job.status)) {
-          await refreshQuota()
-          return
-        }
-        window.setTimeout(() => void pollJob(jobId), 3000)
-      } catch {
+  async function pollJob(jobId: number) {
+    try {
+      const payload = await apiFetch<ResearchJobDetailOut>(`/research-jobs/${jobId}`)
+      setJob(payload)
+      if (['succeeded', 'partial', 'incomplete'].includes(payload.job.status)) {
+        const reportPayload = await apiFetch<ReportOut>(`/research-jobs/${jobId}/report`)
+        setReport(reportPayload)
         await refreshQuota()
+        return
       }
-    },
-    [refreshQuota],
-  )
+      if (['failed', 'cancelled'].includes(payload.job.status)) {
+        await refreshQuota()
+        return
+      }
+      window.setTimeout(() => void pollJob(jobId), 3000)
+    } catch {
+      await refreshQuota()
+    }
+  }
 
-  const handleGenerateCard = async () => {
+  const handleGenerateCard = async (regenerate = false) => {
     setBusy('card')
     setError('')
     try {
       const payload = await apiFetch<{ card: LearningCardOut; reused: boolean }>(
-        `/items/${itemId}/learning-card`,
+        `/items/${itemId}/learning-card${regenerate ? '?regenerate=true' : ''}`,
         { method: 'POST' },
       )
       setCard(payload.card)
@@ -147,7 +149,7 @@ export default function ItemDetailPage() {
     try {
       const payload = await apiFetch<{ job: { id: number }; reused: boolean }>(
         `/items/${itemId}/research`,
-        { method: 'POST', body: { question: question || null, mode: 'standard' } },
+        { method: 'POST', body: { question: question || null, learning_card_id: card?.id ?? null, mode: 'standard' } },
       )
       setQuestion('')
       await refreshQuota()
@@ -158,6 +160,31 @@ export default function ItemDetailPage() {
     } finally {
       setBusy('')
     }
+  }
+
+  const handleRetry = async () => {
+    if (!job) return
+    setBusy('retry')
+    try {
+      const payload = await apiFetch<{ job: { id: number } }>(`/research-jobs/${job.job.id}/retry`, { method: 'POST' })
+      setReport(null)
+      await pollJob(payload.job.id)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '重试失败')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const exportReport = () => {
+    if (!report || !job) return
+    const blob = new Blob([report.content_markdown], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `airadar-research-${job.job.id}.md`
+    anchor.click()
+    URL.revokeObjectURL(url)
   }
 
   const handleCancel = async () => {
@@ -182,7 +209,9 @@ export default function ItemDetailPage() {
     )
   }
 
-  const researchRunning = job && !['succeeded', 'failed', 'cancelled'].includes(job.job.status)
+  const researchRunning = job && !['succeeded', 'partial', 'incomplete', 'failed', 'cancelled'].includes(job.job.status)
+  const researchExhausted = Boolean(quota && !quota.unlimited && quota.research.used >= (quota.research.limit ?? 0))
+  const cardExhausted = Boolean(quota && !quota.unlimited && quota.learning_card.used >= (quota.learning_card.limit ?? 0))
 
   return (
     <>
@@ -193,7 +222,7 @@ export default function ItemDetailPage() {
         </p>
       )}
       <p className="page-desc">
-        <Link to="/feed">← 返回资讯流</Link>
+        <Link to={(location.state as { from?: string } | null)?.from ?? '/feed'}>← 返回资讯流</Link>
         {detail.item.source && <> · 来源 {detail.item.source}</>}
         {detail.item.published_at && <> · {detail.item.published_at.slice(0, 10)}</>}
       </p>
@@ -211,15 +240,15 @@ export default function ItemDetailPage() {
 
       {error && <div className="error-box">{error}</div>}
 
+      <div className="card">
+        <div className="item-meta"><span className="badge">{detail.item.primary_type}</span><span className="badge">{detail.item.event_type}</span><span>版本 {detail.item.version ?? '未知'}</span>{detail.item.official_mirror && <span>官方内容·镜像获取</span>}</div>
+        <p style={{ margin: '10px 0 0' }}><a href={detail.item.url} target="_blank" rel="noreferrer noopener">查看原文 ↗</a></p>
+      </div>
+
       {detail.item.summary && (
         <div className="card">
           <h2 className="card-title">摘要</h2>
           <p style={{ margin: 0, color: 'var(--text-secondary)' }}>{detail.item.summary}</p>
-          <p style={{ margin: '10px 0 0' }}>
-            <a href={detail.item.url} target="_blank" rel="noreferrer noopener">
-              查看原文 ↗
-            </a>
-          </p>
         </div>
       )}
 
@@ -253,13 +282,13 @@ export default function ItemDetailPage() {
       )}
 
       <div className="card">
-        <h2 className="card-title">学习卡</h2>
+        <h2 className="card-title">学习卡 · 快速入门（约 10–20 分钟）</h2>
         {!card && (
           <>
             <p className="loading-text" style={{ marginTop: 0 }}>
               尚未生成。点击后将识别实体、搜索并验证官方文档、论文、源码与 Demo。
             </p>
-            <button className="primary" onClick={() => void handleGenerateCard()} disabled={busy === 'card'}>
+            <button className="primary" onClick={() => void handleGenerateCard()} disabled={busy === 'card' || cardExhausted}>
               {busy === 'card' ? '生成中…' : '生成学习卡'}
             </button>
           </>
@@ -278,6 +307,8 @@ export default function ItemDetailPage() {
 
         {card?.status === 'ready' && (
           <>
+            {card.overview && <div className="list-block"><h4>这次发生了什么</h4><p>{card.overview}</p></div>}
+            {card.why_it_matters && <div className="list-block"><h4>为什么值得关注</h4><p>{card.why_it_matters}</p></div>}
             {card.goals.length > 0 && (
               <div className="list-block">
                 <h4>学完可以做什么</h4>
@@ -334,22 +365,25 @@ export default function ItemDetailPage() {
             {card.recommended_questions.length > 0 && (
               <div className="list-block">
                 <h4>推荐深研问题</h4>
-                <ul>
-                  {card.recommended_questions.map((question, index) => (
-                    <li key={index}>{question}</li>
+                <div className="question-list">
+                  {card.recommended_questions.map((recommended, index) => (
+                    <button key={index} onClick={() => {
+                      setQuestion(recommended)
+                      document.getElementById('research')?.scrollIntoView({ behavior: 'smooth' })
+                    }}>{recommended}</button>
                   ))}
-                </ul>
+                </div>
               </div>
             )}
-            <button onClick={() => void handleGenerateCard()} disabled={busy === 'card'}>
-              重新生成
+            <button onClick={() => void handleGenerateCard(true)} disabled={busy === 'card' || cardExhausted}>
+              重新生成新版本
             </button>
           </>
         )}
       </div>
 
-      <div className="card">
-        <h2 className="card-title">深度研学</h2>
+      <div className="card" id="research">
+        <h2 className="card-title">深度研究 · 带引用的异步研究</h2>
         <p className="loading-text" style={{ marginTop: 0 }}>
           异步执行问题拆解、搜索、全文取证与报告生成，所有引用可回到证据。
         </p>
@@ -366,7 +400,7 @@ export default function ItemDetailPage() {
         <button
           className="primary"
           onClick={() => void handleStartResearch()}
-          disabled={busy === 'research' || Boolean(researchRunning)}
+          disabled={busy === 'research' || Boolean(researchRunning) || researchExhausted}
         >
           {busy === 'research' ? '创建中…' : '开始深度研学'}
         </button>
@@ -389,18 +423,23 @@ export default function ItemDetailPage() {
                 </ul>
               )}
             </div>
+            <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.round(job.job.progress * 100)}%` }} /></div>
+            <div className="item-meta">模型 {job.job.research_model ?? '未知'} · 配置 v{job.job.model_config_version ?? '历史任务'}{job.job.upstream_cancel_status ? ` · 上游取消：${job.job.upstream_cancel_status}` : ''}</div>
             {researchRunning && (
               <button onClick={() => void handleCancel()} disabled={busy === 'cancel'}>
                 取消任务
               </button>
+            )}
+            {['failed', 'partial', 'incomplete', 'cancelled'].includes(job.job.status) && (
+              <button onClick={() => void handleRetry()} disabled={busy === 'retry' || researchExhausted}>使用最新配置重试</button>
             )}
           </>
         )}
 
         {report && (
           <div className="list-block" style={{ marginTop: 16 }}>
-            <h4>研究报告</h4>
-            <div className="report-body">{report.content_markdown}</div>
+            <div className="page-heading-row"><h4>研究报告（{report.status === 'ready' ? '证据完整' : '证据不完整'}）</h4><button onClick={exportReport}>导出 Markdown</button></div>
+            <MarkdownReport markdown={report.content_markdown} />
             {report.citations.length > 0 && (
               <div className="citation-list">
                 <h4>引用与证据</h4>

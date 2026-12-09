@@ -40,13 +40,15 @@ RUN uv venv /opt/venv \
         "python-multipart>=0.0.20" \
         "structlog>=24.4.0" \
         "trafilatura>=2.0.0" \
-        "tenacity>=9.0.0"
+        "tenacity>=9.0.0" \
+        "PyNaCl>=1.5.0"
 
 COPY backend/ /app/
 
 RUN useradd -m -u 10001 airadar \
-    && mkdir -p /data/sqlite /data/evidence /data/cache /data/reports \
-    && chown -R airadar:airadar /app /data
+    && mkdir -p /data/sqlite /data/evidence /data/cache /data/reports /data/security \
+    && chown -R airadar:airadar /app /data \
+    && chmod 700 /data/security
 USER airadar
 
 EXPOSE 8000

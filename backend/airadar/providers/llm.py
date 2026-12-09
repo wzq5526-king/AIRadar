@@ -28,30 +28,56 @@ _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 class OpenAICompatibleLLM:
     """兼容 /v1/chat/completions 的云端模型。"""
 
-    def __init__(self, base_url: str | None = None, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        *,
+        fast_model: str | None = None,
+        research_model: str | None = None,
+        timeout_seconds: float | None = None,
+        max_retries: int | None = None,
+        config_id: int | None = None,
+        config_version: int | None = None,
+    ) -> None:
         settings = get_settings()
         self._base_url = (base_url or settings.llm_base_url).rstrip("/")
         self._api_key = api_key if api_key is not None else settings.llm_api_key
+        self._fast_model = fast_model if fast_model is not None else settings.llm_fast_model
+        self._research_model = (
+            research_model if research_model is not None else settings.llm_research_model
+        )
+        self._timeout_seconds = timeout_seconds or settings.llm_timeout_seconds
+        self._max_retries = settings.llm_max_retries if max_retries is None else max_retries
+        self.config_id = config_id
+        self.config_version = config_version
         self._client: httpx.AsyncClient | None = None
 
-    def _model_for(self, role: str) -> str:
-        settings = get_settings()
-        return (
-            settings.llm_research_model
-            if role == "research"
-            else settings.llm_fast_model
+    @classmethod
+    def from_model_config(cls, config) -> OpenAICompatibleLLM:  # noqa: ANN001
+        return cls(
+            base_url=config.base_url,
+            api_key=config.api_key,
+            fast_model=config.fast_model,
+            research_model=config.research_model,
+            timeout_seconds=config.timeout_seconds,
+            max_retries=config.max_retries,
+            config_id=config.id,
+            config_version=config.config_version,
         )
+
+    def _model_for(self, role: str) -> str:
+        return self._research_model if role == "research" else self._fast_model
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
-            settings = get_settings()
             headers = {"Content-Type": "application/json"}
             if self._api_key:
                 headers["Authorization"] = f"Bearer {self._api_key}"
             self._client = httpx.AsyncClient(
                 base_url=self._base_url,
                 headers=headers,
-                timeout=httpx.Timeout(settings.llm_timeout_seconds, connect=10.0),
+                timeout=httpx.Timeout(self._timeout_seconds, connect=10.0),
             )
         return self._client
 
@@ -112,9 +138,8 @@ class OpenAICompatibleLLM:
         )
 
     async def _post_with_retry(self, payload: dict, request_id: str) -> tuple[str, dict]:
-        settings = get_settings()
         client = await self._get_client()
-        attempts = max(1, settings.llm_max_retries + 1)
+        attempts = max(1, self._max_retries + 1)
         last_error: Exception | None = None
 
         for attempt in range(1, attempts + 1):

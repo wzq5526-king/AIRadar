@@ -45,6 +45,8 @@ def _card_out(db: Session, card: LearningCard) -> LearningCardOut:
         id=card.id,
         item_id=card.item_id,
         status=card.status,
+        overview=card.overview or "",
+        why_it_matters=card.why_it_matters or "",
         goals=list(card.goals or []),
         prerequisites=list(card.prerequisites or []),
         steps=list(card.steps or []),
@@ -52,6 +54,9 @@ def _card_out(db: Session, card: LearningCard) -> LearningCardOut:
         recommended_questions=list(card.recommended_questions or []),
         resources=resources,
         error=card.error,
+        model_config_id=card.model_config_id,
+        model_config_version=card.model_config_version,
+        generation=card.generation,
         created_at=card.created_at,
         updated_at=card.updated_at,
     )

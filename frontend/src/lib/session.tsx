@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiFetch, setCsrfToken } from './api'
+import { encryptSecret } from './secure'
 import type { MeOut, QuotaSummary } from '../types'
 
 interface SessionState {
@@ -51,9 +52,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (username: string, password: string) => {
+      const path = '/api/v1/auth/login'
+      const passwordEncrypted = await encryptSecret(password, 'login', 'POST', path)
       const payload = await apiFetch<MeOut>('/auth/login', {
         method: 'POST',
-        body: { username, password },
+        body: { username, password_encrypted: passwordEncrypted },
       })
       apply(payload)
     },

@@ -17,7 +17,7 @@ export default function LoginPage() {
     try {
       await login(username, password)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '登录失败，请稍后重试')
+      setError(err instanceof ApiError ? err.message : err instanceof Error ? `登录失败：${err.message}` : '登录失败，请稍后重试')
     } finally {
       setBusy(false)
     }
@@ -28,6 +28,7 @@ export default function LoginPage() {
       <form className="login-card" onSubmit={handleSubmit}>
         <h1>AIRadar</h1>
         <p>AI 资讯学习与深度研究平台</p>
+        <div className="security-notice">密码使用一次性 SealedBox 信封保护。该机制不等同 HTTPS；纯 HTTP 仅限受控内网、VPN 或临时内测。</div>
 
         {error && <div className="error-box">{error}</div>}
 

@@ -7,11 +7,13 @@ import uuid
 import httpx
 
 from airadar.core.config import get_settings
+from airadar.core.errors import ModelConfigUnavailable
 from airadar.core.logging import get_logger
 from airadar.providers.contracts import (
     CancelResult,
     ResearchHandle,
     ResearchRequest,
+    ResearchSource,
     ResearchStatus,
 )
 
@@ -42,6 +44,10 @@ class GPTResearcherProvider:
             "task": request.question,
             "report_type": "research_report",
         }
+        model_config = request.context.get("model_config")
+        if isinstance(model_config, dict):
+            # 仅服务端到服务端传递；该对象绝不进入浏览器响应或任务事件。
+            payload["model_config"] = model_config
         try:
             response = await client.post(f"{self._base_url}/api/tasks", json=payload)
         except httpx.HTTPError as exc:
@@ -50,6 +56,19 @@ class GPTResearcherProvider:
         response.raise_for_status()
         body = response.json()
         job_id = body.get("job_id") or body.get("id") or uuid.uuid4().hex
+        if isinstance(model_config, dict):
+            applied = body.get("model_config_applied")
+            confirmed = isinstance(applied, dict) and all(
+                applied.get(field) == model_config.get(field)
+                for field in ("config_id", "config_version")
+            )
+            if not confirmed:
+                handle = ResearchHandle(provider_job_id=str(job_id), status="running")
+                # 上游可能已创建任务，尽力取消，避免它在旧环境变量配置下继续计费。
+                await self.cancel(handle)
+                raise ModelConfigUnavailable(
+                    "GPT Researcher 未确认应用任务级模型配置；请完成 Provider/服务适配后重试"
+                )
         return ResearchHandle(provider_job_id=str(job_id), status="running")
 
     async def get_status(self, handle: ResearchHandle) -> ResearchStatus:
@@ -77,7 +96,18 @@ class GPTResearcherProvider:
             stage=body.get("stage"),
             report=report if isinstance(report, str) else None,
             error=body.get("error"),
-            sources=[str(s) for s in sources],
+            sources=[
+                ResearchSource(
+                    url=str(s.get("url") or s.get("link") or ""),
+                    title=str(s.get("title") or s.get("url") or s.get("link") or "未命名来源"),
+                    snippet=s.get("snippet") or s.get("content"),
+                    content=str(s.get("content") or ""),
+                )
+                if isinstance(s, dict)
+                else ResearchSource(url=str(s), title=str(s))
+                for s in sources
+                if (isinstance(s, dict) and (s.get("url") or s.get("link"))) or isinstance(s, str)
+            ],
         )
 
     async def cancel(self, handle: ResearchHandle) -> CancelResult:

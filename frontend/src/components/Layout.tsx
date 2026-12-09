@@ -12,11 +12,14 @@ export default function Layout({ children }: { children: ReactNode }) {
         <div className="brand-sub">AI 资讯学习与深度研究</div>
 
         <NavLink to="/feed" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-          资讯流
+          实用资讯
+        </NavLink>
+        <NavLink to="/subscriptions" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+          我的关注
         </NavLink>
         {me?.user.role === 'admin' && (
           <NavLink to="/admin" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-            用户管理
+            管理后台
           </NavLink>
         )}
 

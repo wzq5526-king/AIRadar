@@ -17,7 +17,7 @@ from airadar.api.schemas import (
     TaskEventOut,
 )
 from airadar.core.errors import ItemNotFound, ResourceNotFound
-from airadar.research.service import cancel_job, create_job
+from airadar.research.service import cancel_job, create_job, retry_job
 from airadar.storage.models import (
     Evidence,
     Item,
@@ -40,6 +40,12 @@ def _job_out(job: ResearchJob) -> ResearchJobOut:
         mode=job.mode,
         status=job.status,
         error=job.error,
+        progress=job.progress,
+        current_stage=job.current_stage,
+        model_config_id=job.model_config_id,
+        model_config_version=job.model_config_version,
+        research_model=job.research_model,
+        upstream_cancel_status=job.upstream_cancel_status,
         created_at=job.created_at,
         updated_at=job.updated_at,
     )
@@ -104,8 +110,22 @@ def get_research_job(
     )
 
 
+@router.post("/research-jobs/{job_id}/retry", response_model=CreateResearchOut)
+def retry_research(
+    job_id: int,
+    db: Session = Depends(db_session),
+    user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+) -> CreateResearchOut:
+    job = db.get(ResearchJob, job_id)
+    if job is None or job.user_id != user.id:
+        raise ResourceNotFound("任务不存在")
+    retried = retry_job(db, user, job)
+    return CreateResearchOut(job=_job_out(retried), reused=False)
+
+
 @router.post("/research-jobs/{job_id}/cancel")
-def cancel_research(
+async def cancel_research(
     job_id: int,
     db: Session = Depends(db_session),
     user: User = Depends(get_current_user),
@@ -114,7 +134,7 @@ def cancel_research(
     job = db.get(ResearchJob, job_id)
     if job is None or job.user_id != user.id:
         raise ResourceNotFound("任务不存在")
-    return cancel_job(db, user, job)
+    return await cancel_job(db, user, job)
 
 
 @router.get("/research-jobs/{job_id}/report", response_model=ReportOut)

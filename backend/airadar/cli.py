@@ -256,6 +256,23 @@ def cmd_prune_non_ai(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rotate_transport_key(args: argparse.Namespace) -> int:
+    from airadar.core.transport import rotate_transport_key
+
+    kid = rotate_transport_key()
+    print(f"传输公钥已轮换，新 kid: {kid}。旧挑战仅在短期过渡期内有效。")
+    return 0
+
+
+def cmd_prune_transport_keys(args: argparse.Namespace) -> int:
+    from airadar.core.transport import prune_transport_keys
+
+    with session_scope() as db:
+        removed = prune_transport_keys(db)
+    print(f"已清理 {removed} 个过期传输私钥")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="airadar", description="AIRadar 管理命令")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -308,6 +325,12 @@ def main() -> int:
 
     p_reclass = sub.add_parser("reclassify-items", help="重新计算条目分类")
     p_reclass.set_defaults(func=cmd_reclassify_items)
+
+    p_rotate = sub.add_parser("rotate-transport-key", help="轮换 SealedBox X25519 密钥对")
+    p_rotate.set_defaults(func=cmd_rotate_transport_key)
+
+    p_prune_keys = sub.add_parser("prune-transport-keys", help="清理已过期挑战对应的旧私钥")
+    p_prune_keys.set_defaults(func=cmd_prune_transport_keys)
 
     args = parser.parse_args()
     return args.func(args)

@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from airadar.api import auth_routes, feed_routes, learning_routes, research_routes
+from airadar.api import (
+    admin_tracking_routes,
+    auth_routes,
+    feed_routes,
+    learning_routes,
+    model_config_routes,
+    research_routes,
+    security_routes,
+    tracking_routes,
+)
 from airadar.core.config import get_settings
 from airadar.core.errors import AiradarError
 from airadar.core.logging import configure_logging, get_logger
@@ -39,6 +49,7 @@ def create_app() -> FastAPI:
         description="AI 资讯学习与深度研究平台",
         lifespan=lifespan,
     )
+    app.state.challenge_rate_buckets = defaultdict(deque)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):  # noqa: ANN001, ANN201
@@ -84,8 +95,13 @@ def create_app() -> FastAPI:
 
     prefix = settings.api_prefix
     app.include_router(auth_routes.router, prefix=prefix)
+    app.include_router(security_routes.router, prefix=prefix)
     app.include_router(auth_routes.admin_router, prefix=prefix)
+    app.include_router(model_config_routes.router, prefix=prefix)
+    app.include_router(admin_tracking_routes.router, prefix=prefix)
     app.include_router(feed_routes.router, prefix=prefix)
+    app.include_router(tracking_routes.router, prefix=prefix)
+    app.include_router(tracking_routes.discovery_router, prefix=prefix)
     app.include_router(learning_routes.router, prefix=prefix)
     app.include_router(research_routes.router, prefix=prefix)
     return app

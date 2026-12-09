@@ -17,5 +17,14 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('libsodium')) return 'security-sodium'
+          if (id.includes('marked') || id.includes('dompurify')) return 'markdown'
+          if (id.includes('node_modules/react')) return 'react-vendor'
+        },
+      },
+    },
   },
 })

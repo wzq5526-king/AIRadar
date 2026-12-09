@@ -99,3 +99,13 @@ class BudgetExceeded(AiradarError):
 class EvidenceMissing(AiradarError):
     code = "EVIDENCE_MISSING"
     http_status = status.HTTP_409_CONFLICT
+
+
+class SecurePayloadInvalid(AiradarError):
+    code = "SECURE_PAYLOAD_INVALID"
+    http_status = status.HTTP_400_BAD_REQUEST
+
+
+class ModelConfigUnavailable(AiradarError):
+    code = "MODEL_CONFIG_UNAVAILABLE"
+    http_status = status.HTTP_503_SERVICE_UNAVAILABLE

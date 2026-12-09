@@ -27,14 +27,20 @@ class Settings(BaseSettings):
     evidence_dir: Path = Field(default=Path("/data/evidence"))
     cache_dir: Path = Field(default=Path("/data/cache"))
     report_dir: Path = Field(default=Path("/data/reports"))
+    transport_private_key_file: Path = Field(
+        default=Path("/data/security/transport_x25519_private.key")
+    )
 
     # 会话与安全
     session_cookie_name: str = Field(default="airadar_session")
     session_cookie_secure: bool = Field(default=False)
-    session_ttl_hours: int = Field(default=168)
+    session_ttl_hours: int = Field(default=8)
     session_same_site: str = Field(default="lax")
     csrf_header_name: str = Field(default="X-CSRF-Token")
     login_rate_limit_per_minute: int = Field(default=10)
+    challenge_rate_limit_per_minute: int = Field(default=20)
+    transport_challenge_ttl_seconds: int = Field(default=300)
+    allow_internal_http_llm: bool = Field(default=False)
 
     # 配额
     user_daily_learning_card_limit: int = Field(default=5)

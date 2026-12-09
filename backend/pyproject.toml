@@ -16,6 +16,7 @@ dependencies = [
     "structlog>=24.4.0",
     "trafilatura>=2.0.0",
     "tenacity>=9.0.0",
+    "PyNaCl>=1.5.0",
 ]
 
 [project.optional-dependencies]
