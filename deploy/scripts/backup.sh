@@ -8,6 +8,10 @@ DEPLOY_DIR="${DEPLOY_DIR:-/opt/airadar/deploy}"
 DATA_DIR="${DATA_DIR:-/opt/airadar/data}"
 BACKUP_DIR="$DATA_DIR/backups"
 STAMP=$(date +%Y%m%d-%H%M%S)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
@@ -18,9 +22,9 @@ mkdir -p "$SNAPSHOT_DIR"
 log "===== 备份开始 (reason=$REASON) ====="
 
 # --- SQLite 一致性快照 ---
-if docker compose -f "$DEPLOY_DIR/compose.yml" ps --services --status running 2>/dev/null | grep -q airadar-api; then
+if airadar_docker compose -f "$DEPLOY_DIR/compose.yml" ps --services --status running 2>/dev/null | grep -q airadar-api; then
   log "使用运行中的 API 容器生成 SQLite 一致性快照"
-  docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api python -c "
+  airadar_docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api python -c "
 import os, sqlite3
 db = os.environ.get('DATABASE_URL', '').replace('sqlite:///', '')
 target = os.environ.get('BACKUP_TARGET', '/tmp/airadar-snapshot.db')
@@ -33,7 +37,7 @@ print(target)
 " >/dev/null 2>&1 || true
 
   # 从容器复制出快照
-  if docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api \
+  if airadar_docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api \
       python -c "
 import os, sqlite3, sys
 db = os.environ.get('DATABASE_URL', '').replace('sqlite:///', '')
@@ -44,9 +48,9 @@ source.backup(dest)
 dest.close()
 source.close()
 " 2>/dev/null; then
-    docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api cat /tmp/airadar-snapshot.db \
+    airadar_docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api cat /tmp/airadar-snapshot.db \
       > "$SNAPSHOT_DIR/airadar.db" 2>/dev/null || true
-    docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api rm -f /tmp/airadar-snapshot.db || true
+    airadar_docker compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api rm -f /tmp/airadar-snapshot.db || true
   fi
 fi
 

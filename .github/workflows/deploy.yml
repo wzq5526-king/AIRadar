@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: '要部署的镜像版本（Git SHA 或 v* 版本标签）'
+        description: '要部署的源码提交（40 位 SHA 或 v* 版本标签）'
         required: true
         type: string
       action:
@@ -41,11 +41,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 校验镜像版本格式
+      - name: 校验版本格式
         run: |
           TAG="${{ github.event.inputs.image_tag }}"
           if [[ ! "$TAG" =~ ^[0-9a-f]{40}$ ]] && [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "镜像版本格式不合法: $TAG"
+            echo "版本格式不合法: $TAG"
             exit 1
           fi
           echo "版本校验通过: $TAG"
@@ -65,20 +65,34 @@ jobs:
             ServerAliveInterval 30
           EOF
 
-      - name: 上传部署配置
+      # 服务器所在网络无法直连 github.com 的 git 协议，
+      # 因此由 CI 打包目标提交，再通过 scp 送到服务器，部署过程不依赖服务器出网。
+      - name: 打包目标源码
         run: |
-          ssh airadar-server "mkdir -p /opt/airadar/deploy && sudo chown -R \$USER:\$USER /opt/airadar/deploy"
-          scp -r deploy/. airadar-server:/opt/airadar/deploy/
+          set -euo pipefail
+          TAG="${{ github.event.inputs.image_tag }}"
+          if ! git rev-parse --verify "$TAG^{commit}" >/dev/null 2>&1; then
+            git fetch --depth 1 origin "$TAG"
+          fi
+          git archive --format=tar "$TAG" | gzip -9 > "/tmp/airadar-src-${{ github.run_id }}.tar.gz"
+          ls -lh "/tmp/airadar-src-${{ github.run_id }}.tar.gz"
+
+      - name: 上传源码与部署入口
+        run: |
+          set -euo pipefail
+          REMOTE_STAGE="/tmp/airadar-deploy-${{ github.run_id }}"
+          ssh airadar-server "rm -rf '$REMOTE_STAGE' && mkdir -p '$REMOTE_STAGE'"
+          scp deploy/scripts/remote-deploy.sh "airadar-server:$REMOTE_STAGE/"
+          scp "/tmp/airadar-src-${{ github.run_id }}.tar.gz" "airadar-server:$REMOTE_STAGE/src.tar.gz"
 
       - name: 执行部署
-        if: github.event.inputs.action == 'deploy'
         run: |
-          ssh airadar-server "chmod +x /opt/airadar/deploy/scripts/*.sh && /opt/airadar/deploy/scripts/deploy.sh '${{ github.event.inputs.image_tag }}'"
+          ssh airadar-server "bash /tmp/airadar-deploy-${{ github.run_id }}/remote-deploy.sh '${{ github.event.inputs.image_tag }}' '${{ github.event.inputs.action }}' /tmp/airadar-deploy-${{ github.run_id }}/src.tar.gz"
 
-      - name: 执行回滚
-        if: github.event.inputs.action == 'rollback'
+      - name: 清理临时文件
+        if: always()
         run: |
-          ssh airadar-server "chmod +x /opt/airadar/deploy/scripts/*.sh && /opt/airadar/deploy/scripts/rollback.sh '${{ github.event.inputs.image_tag }}'"
+          ssh airadar-server "rm -rf /tmp/airadar-deploy-${{ github.run_id }}" || true
 
       - name: 校验部署结果
         run: |

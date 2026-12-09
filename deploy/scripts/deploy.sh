@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# 完整部署流程：Preflight → pull → backup → stop → migrate → up → healthcheck
+# 完整部署流程：Preflight → 准备镜像 → 备份 → 停服 → 迁移 → 启动 → 健康检查
+#
+# 两种镜像来源：
+#   IMAGE_MODE=build  在服务器本地用目标提交的源码构建镜像（默认，不需要仓库凭据）
+#   IMAGE_MODE=pull   从镜像仓库拉取镜像（需要仓库中已经存在对应标签）
+#
+# 部署账号不是 root，所有 docker 调用都经过 lib-common.sh 的 airadar_docker，
+# 避免出现 “permission denied” 导致流程中断。
 # 不做零停机承诺；单机 Compose 部署期间存在短暂中断。
 set -euo pipefail
 
@@ -7,6 +14,14 @@ TAG="${1:?必须提供镜像版本}"
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/airadar/deploy}"
 ENV_DIR="${ENV_DIR:-/opt/airadar/env}"
 LOG_DIR="${LOG_DIR:-/opt/airadar/logs}"
+SOURCE_DIR="${SOURCE_DIR:-/opt/airadar/src}"
+IMAGE_MODE="${IMAGE_MODE:-build}"
+export SOURCE_DIR IMAGE_MODE
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
+
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/deploy-$(date +%Y%m%d-%H%M%S).log"
 
@@ -28,35 +43,45 @@ fi
 
 export AIRADAR_IMAGE_TAG="$TAG"
 
-log "===== 部署开始 (tag=$TAG) ====="
+log "===== 部署开始 (tag=$TAG, mode=$IMAGE_MODE) ====="
 
 # 1. 检查目标版本和运行条件
 log "[1/8] Preflight"
-./scripts/preflight.sh "$TAG" | tee -a "$LOG_FILE"
+"$SCRIPT_DIR/preflight.sh" "$TAG" | tee -a "$LOG_FILE"
 
-# 2. 先拉取新镜像，确保迁移使用的就是目标版本
-log "[2/8] 拉取镜像"
-docker compose pull 2>&1 | tee -a "$LOG_FILE"
+# 2. 准备镜像
+if [[ "$IMAGE_MODE" == "build" ]]; then
+  log "[2/8] 本地构建镜像"
+  "$SCRIPT_DIR/build-images.sh" "$TAG" 2>&1 | tee -a "$LOG_FILE"
+else
+  log "[2/8] 拉取镜像"
+  airadar_docker compose pull 2>&1 | tee -a "$LOG_FILE"
+fi
 
 # 3. 迁移前生成一致性备份
 log "[3/8] 部署前备份"
-./scripts/backup.sh pre-deploy 2>&1 | tee -a "$LOG_FILE"
+"$SCRIPT_DIR/backup.sh" pre-deploy 2>&1 | tee -a "$LOG_FILE"
 
 # 4. 迁移期间停止写入 SQLite
 log "[4/8] 停止 API 与 Worker"
-docker compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
+airadar_docker compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
 
 # 5. 用目标镜像执行一次性迁移
 log "[5/8] 数据库迁移"
-docker compose run --rm --no-deps airadar-api alembic upgrade head 2>&1 | tee -a "$LOG_FILE"
+airadar_docker compose run --rm --no-deps airadar-api alembic upgrade head 2>&1 | tee -a "$LOG_FILE"
 
 # 6. 按目标版本更新容器
 log "[6/8] 启动容器"
-docker compose up -d 2>&1 | tee -a "$LOG_FILE"
+if [[ "$IMAGE_MODE" == "build" ]]; then
+  # 镜像已在本地构建完成，避免向远端仓库发起不必要的拉取
+  airadar_docker compose up -d --pull never 2>&1 | tee -a "$LOG_FILE"
+else
+  airadar_docker compose up -d 2>&1 | tee -a "$LOG_FILE"
+fi
 
 # 7. 验证服务可用性
 log "[7/8] 健康检查"
-if ! ./scripts/healthcheck.sh 2>&1 | tee -a "$LOG_FILE"; then
+if ! "$SCRIPT_DIR/healthcheck.sh" 2>&1 | tee -a "$LOG_FILE"; then
   log "[8/8] 健康检查失败"
   log "部署失败。上一版本仍可通过 rollback.sh 恢复。"
   exit 1
@@ -66,6 +91,7 @@ fi
 log "[8/8] 记录版本"
 printf 'AIRADAR_IMAGE_TAG=%s\n' "$TAG" > "$ENV_DIR/images.env"
 printf 'AIRADAR_DEPLOYED_AT=%s\n' "$(date -Is)" >> "$ENV_DIR/images.env"
+airadar_write_compose_tag "$TAG" "$DEPLOY_DIR/.env"
 
 log "===== 部署成功 (tag=$TAG) ====="
 exit 0

@@ -2,12 +2,21 @@
 # 部署后健康检查。判断服务是否真正可用，而不只是进程存在。
 set -uo pipefail
 
+DEPLOY_DIR="${DEPLOY_DIR:-/opt/airadar/deploy}"
+HEALTHCHECK_TIMEOUT="${HEALTHCHECK_TIMEOUT:-120}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
+
 FAILURES=0
-TIMEOUT="${HEALTHCHECK_TIMEOUT:-120}"
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 ok()   { log "OK    $*"; }
-fail() { log "FAIL  $*"; FAILURES=$((FAILURES + 1)); }
+fail() { log "FAIL  $*"; FAILURES=$(( FAILURES + 1 )); }
+
+# compose 需要在编排文件所在目录执行，才能定位到同一个项目
+cd "$DEPLOY_DIR"
 
 log "===== 健康检查开始 ====="
 
@@ -39,12 +48,12 @@ fi
 
 # --- 容器状态（用 compose 服务名，避免依赖容器名前缀）---
 for svc in nginx airadar-api airadar-worker searxng gpt-researcher; do
-  cid=$(docker compose ps -q "$svc" 2>/dev/null | head -1)
+  cid=$(airadar_docker compose ps -q "$svc" 2>/dev/null | head -1)
   if [[ -z "$cid" ]]; then
     fail "容器未创建: $svc"
     continue
   fi
-  state=$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null || echo "missing")
+  state=$(airadar_docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null || echo "missing")
   if [[ "$state" == "running" ]]; then
     ok "容器运行中: $svc"
   else
@@ -53,7 +62,7 @@ for svc in nginx airadar-api airadar-worker searxng gpt-researcher; do
 done
 
 # --- SQLite 可读 ---
-if docker compose exec -T airadar-api python -c "
+if airadar_docker compose exec -T airadar-api python -c "
 import sqlite3, os
 db = os.environ.get('DATABASE_URL', '').replace('sqlite:///', '')
 conn = sqlite3.connect(db)
@@ -66,7 +75,7 @@ else
 fi
 
 # --- Worker 心跳（近期有任务活动即视为正常） ---
-if docker compose exec -T airadar-api python -c "
+if airadar_docker compose exec -T airadar-api python -c "
 import os, sqlite3, datetime
 db = os.environ.get('DATABASE_URL', '').replace('sqlite:///', '')
 conn = sqlite3.connect(db)

@@ -4,6 +4,11 @@ set -euo pipefail
 
 TAG="${1:?必须提供镜像版本}"
 LOG_DIR="${LOG_DIR:-/opt/airadar/logs}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
+
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/preflight-$(date +%Y%m%d-%H%M%S).log"
 
@@ -53,24 +58,36 @@ fi
 
 # --- Docker ---
 if command -v docker >/dev/null; then
-  ok "Docker: $(docker --version)"
+  ok "Docker: $(airadar_docker --version)"
 else
   fail "Docker 未安装"
 fi
 
-if docker compose version >/dev/null 2>&1; then
-  ok "Docker Compose: $(docker compose version | head -1)"
+if airadar_docker compose version >/dev/null 2>&1; then
+  ok "Docker Compose: $(airadar_docker compose version | head -1)"
 else
   fail "Docker Compose v2 不可用"
 fi
 
 # --- 目录可写 ---
-for dir in /opt/airadar/data /opt/airadar/data/sqlite /opt/airadar/data/evidence \
-           /opt/airadar/data/cache /opt/airadar/data/reports /opt/airadar/logs; do
+# 数据目录由容器内用户（uid 10001）写入，部署账号只需要能读取；
+# 需要写入的是部署账号自己的目录。
+for dir in /opt/airadar/deploy /opt/airadar/src /opt/airadar/logs \
+           /opt/airadar/env /opt/airadar/data/backups; do
   if [[ -d "$dir" && -w "$dir" ]]; then
     ok "目录可写: $dir"
   else
     fail "目录不存在或不可写: $dir"
+  fi
+done
+
+# --- 数据目录存在性 ---
+for dir in /opt/airadar/data/sqlite /opt/airadar/data/evidence \
+           /opt/airadar/data/cache /opt/airadar/data/reports; do
+  if [[ -d "$dir" ]]; then
+    ok "数据目录存在: $dir"
+  else
+    fail "数据目录不存在: $dir"
   fi
 done
 
@@ -97,7 +114,7 @@ fi
 REGISTRY="${AIRADAR_REGISTRY:-docker.io}"
 for image in "airadar/api:${TAG}" "airadar/web:${TAG}"; do
   FULL="${REGISTRY}/${image}"
-  if docker manifest inspect "$FULL" >/dev/null 2>&1; then
+  if airadar_docker manifest inspect "$FULL" >/dev/null 2>&1; then
     ok "镜像可访问: $FULL"
   else
     warn "无法访问镜像（可能尚未推送或本地已有）: $FULL"

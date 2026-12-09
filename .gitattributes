@@ -1,0 +1,19 @@
+# 换行符策略：脚本与配置在 Linux 服务器上必须保持 LF，
+# 否则 bash 会在执行时把 CRLF 当成命令的一部分，直接失败。
+* text=auto
+
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.py text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+Dockerfile text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.conf text eol=lf
