@@ -67,7 +67,7 @@ jobs:
 
       - name: 上传部署配置
         run: |
-          ssh airadar-server "mkdir -p /opt/airadar/deploy"
+          ssh airadar-server "mkdir -p /opt/airadar/deploy && sudo chown -R \$USER:\$USER /opt/airadar/deploy"
           scp -r deploy/. airadar-server:/opt/airadar/deploy/
 
       - name: 执行部署
