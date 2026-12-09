@@ -43,10 +43,10 @@ fi
 log "目标镜像可用: $TAG"
 
 # 2. 停止会写入 SQLite 的服务
-airadar_docker compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
+airadar_compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
 
 # 3. 启动目标版本（不执行迁移）
-airadar_docker compose up -d --pull never 2>&1 | tee -a "$LOG_FILE"
+airadar_compose up -d --pull never 2>&1 | tee -a "$LOG_FILE"
 
 # 4. 健康检查
 if ! bash "$SCRIPT_DIR/healthcheck.sh" 2>&1 | tee -a "$LOG_FILE"; then

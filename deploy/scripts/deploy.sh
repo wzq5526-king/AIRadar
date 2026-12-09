@@ -43,6 +43,11 @@ fi
 
 export AIRADAR_IMAGE_TAG="$TAG"
 
+# 提前把镜像版本写入 compose 使用的 .env：
+# compose 会优先使用进程环境变量，但部署账号经 sudo 调用时环境会被清空，
+# 提前写入可以保证后续 stop/run/up 全部指向目标版本。
+airadar_write_compose_tag "$TAG" "$DEPLOY_DIR/.env"
+
 log "===== 部署开始 (tag=$TAG, mode=$IMAGE_MODE) ====="
 
 # 1. 检查目标版本和运行条件
@@ -55,7 +60,7 @@ if [[ "$IMAGE_MODE" == "build" ]]; then
   bash "$SCRIPT_DIR/build-images.sh" "$TAG" 2>&1 | tee -a "$LOG_FILE"
 else
   log "[2/8] 拉取镜像"
-  airadar_docker compose pull 2>&1 | tee -a "$LOG_FILE"
+  airadar_compose pull 2>&1 | tee -a "$LOG_FILE"
 fi
 
 # 3. 迁移前生成一致性备份
@@ -64,19 +69,19 @@ bash "$SCRIPT_DIR/backup.sh" pre-deploy 2>&1 | tee -a "$LOG_FILE"
 
 # 4. 迁移期间停止写入 SQLite
 log "[4/8] 停止 API 与 Worker"
-airadar_docker compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
+airadar_compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
 
 # 5. 用目标镜像执行一次性迁移
 log "[5/8] 数据库迁移"
-airadar_docker compose run --rm --no-deps airadar-api alembic upgrade head 2>&1 | tee -a "$LOG_FILE"
+airadar_compose run --rm --no-deps airadar-api alembic upgrade head 2>&1 | tee -a "$LOG_FILE"
 
 # 6. 按目标版本更新容器
 log "[6/8] 启动容器"
 if [[ "$IMAGE_MODE" == "build" ]]; then
   # 镜像已在本地构建完成，避免向远端仓库发起不必要的拉取
-  airadar_docker compose up -d --pull never 2>&1 | tee -a "$LOG_FILE"
+  airadar_compose up -d --pull never 2>&1 | tee -a "$LOG_FILE"
 else
-  airadar_docker compose up -d 2>&1 | tee -a "$LOG_FILE"
+  airadar_compose up -d 2>&1 | tee -a "$LOG_FILE"
 fi
 
 # 7. 验证服务可用性

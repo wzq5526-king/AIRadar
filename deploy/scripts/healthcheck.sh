@@ -48,7 +48,7 @@ fi
 
 # --- 容器状态（用 compose 服务名，避免依赖容器名前缀）---
 for svc in nginx airadar-api airadar-worker searxng gpt-researcher; do
-  cid=$(airadar_docker compose ps -q "$svc" 2>/dev/null | head -1)
+  cid=$(airadar_compose ps -q "$svc" 2>/dev/null | head -1)
   if [[ -z "$cid" ]]; then
     fail "容器未创建: $svc"
     continue
@@ -62,7 +62,7 @@ for svc in nginx airadar-api airadar-worker searxng gpt-researcher; do
 done
 
 # --- SQLite 可读 ---
-if airadar_docker compose exec -T airadar-api python -c "
+if airadar_compose exec -T airadar-api python -c "
 import sqlite3, os
 db = os.environ.get('DATABASE_URL', '').replace('sqlite:///', '')
 conn = sqlite3.connect(db)
@@ -75,7 +75,7 @@ else
 fi
 
 # --- Worker 心跳（近期有任务活动即视为正常） ---
-if airadar_docker compose exec -T airadar-api python -c "
+if airadar_compose exec -T airadar-api python -c "
 import os, sqlite3, datetime
 db = os.environ.get('DATABASE_URL', '').replace('sqlite:///', '')
 conn = sqlite3.connect(db)
