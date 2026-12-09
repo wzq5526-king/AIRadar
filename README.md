@@ -62,6 +62,26 @@ cd deploy && docker compose up -d
 
 访问 `http://<服务器地址>/wzq/`。
 
+### 一键自动化部署（GitHub Actions）
+
+`deploy` 工作流支持手动触发，填写目标提交 SHA 即可完成发布：
+
+1. CI 用 `git archive` 打包目标提交，通过 scp 上传到服务器（服务器无法直连 github.com）。
+2. 服务器用目标提交的源码本地构建 `api` / `web` / `trendradar` 三个镜像，标签与提交一致。
+3. 依次执行：备份 → 停止 API 与 Worker → 数据库迁移 → 更新容器 → 健康检查 → 记录版本。
+
+```bash
+# 手动触发（GitHub Actions 页面填写 image_tag 为 40 位 SHA）
+gh workflow run deploy -f image_tag=<sha> -f action=deploy -f environment=staging
+```
+
+要点：
+
+- 部署账号不是 root，只被允许 `sudo /usr/bin/docker`；所有 Docker 调用统一经过 `deploy/scripts/lib-common.sh`。
+- 镜像标签写入 `/opt/airadar/deploy/.env`，并在迁移前校验 compose 解析结果，避免误发布旧镜像。
+- 回滚用同一工作流把 `action` 改为 `rollback`，会先构建目标版本镜像再启动，不回退数据库。
+- 备份默认只落本地 `/opt/airadar/data/backups`，配置 `RESTIC_REPOSITORY` 后才上传异地存储。
+
 ### 初始化管理员
 
 ```bash
