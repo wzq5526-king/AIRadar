@@ -6,23 +6,16 @@
 # 因此脚本内部不能直接调用 docker，必须统一经过 airadar_docker，
 # 否则非 root 部署会在 “permission denied” 上中断。
 
-# 解析可用的 docker 调用方式，只判断一次，避免每条命令都重复探测
-AIRADAR_DOCKER_PREFIX=()
-if [[ "$(id -u)" -eq 0 ]]; then
-  AIRADAR_DOCKER_PREFIX=()
-elif sudo -n /usr/bin/docker version >/dev/null 2>&1; then
-  AIRADAR_DOCKER_PREFIX=(sudo /usr/bin/docker)
-else
-  AIRADAR_DOCKER_PREFIX=()
+# 解析可用的 docker 调用方式，只判断一次，避免每条命令都重复探测。
+# 数组保存完整命令前缀，调用时只追加子命令与参数。
+AIRADAR_DOCKER=(docker)
+if [[ "$(id -u)" -ne 0 ]] && sudo -n /usr/bin/docker version >/dev/null 2>&1; then
+  AIRADAR_DOCKER=(sudo /usr/bin/docker)
 fi
 
 # 统一的 docker 入口：root 直接调用，部署账号走 sudo
 airadar_docker() {
-  if (( ${#AIRADAR_DOCKER_PREFIX[@]} > 0 )); then
-    "${AIRADAR_DOCKER_PREFIX[@]}" docker "$@"
-  else
-    docker "$@"
-  fi
+  "${AIRADAR_DOCKER[@]}" "$@"
 }
 
 # 把镜像版本写入 compose 使用的 .env，保证后续手动 up -d 仍指向当前版本

@@ -125,11 +125,11 @@ done
 check_http() {
   local name="$1" url="$2"
   local code
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null || echo "000")
-  if [[ "$code" == "000" ]]; then
-    warn "$name 不可达: $url"
-  else
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null) || code=""
+  if [[ "$code" =~ ^[0-9]{3}$ ]] && [[ "$code" != "000" ]]; then
     ok "$name 可达 ($code): $url"
+  else
+    warn "$name 不可达: $url"
   fi
 }
 
