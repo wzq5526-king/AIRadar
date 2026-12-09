@@ -73,6 +73,12 @@ airadar_compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
 
 # 5. 用目标镜像执行一次性迁移
 log "[5/8] 数据库迁移"
+RESOLVED_IMAGE="$(airadar_compose config 2>/dev/null | grep -m1 -E '^\s+image:.*airadar/api:' | tr -d ' ' || true)"
+if [[ "$RESOLVED_IMAGE" != *"airadar/api:${TAG}"* ]]; then
+  log "编排文件解析出的镜像不是目标版本: ${RESOLVED_IMAGE:-未知}"
+  exit 1
+fi
+log "确认编排使用目标镜像: $RESOLVED_IMAGE"
 airadar_compose run --rm --no-deps airadar-api alembic upgrade head 2>&1 | tee -a "$LOG_FILE"
 
 # 6. 按目标版本更新容器

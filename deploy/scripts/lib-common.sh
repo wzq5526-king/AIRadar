@@ -18,22 +18,15 @@ airadar_docker() {
   "${AIRADAR_DOCKER[@]}" "$@"
 }
 
-# compose 入口：sudo 默认会清空环境变量，
-# 镜像标签必须显式透传，否则 compose 会退回 .env 里的旧标签，
-# 导致容器继续运行旧镜像。
+# compose 入口。
+# sudo 会清空环境变量，且不允许通过命令行注入变量，
+# 因此镜像标签统一写在 compose 项目目录的 .env 里，由 compose 自己读取。
 airadar_compose() {
   if (( ${#AIRADAR_DOCKER[@]} == 0 )); then
     docker compose "$@"
     return
   fi
-  local env_args=()
-  if [[ -n "${AIRADAR_IMAGE_TAG:-}" ]]; then
-    env_args+=("AIRADAR_IMAGE_TAG=${AIRADAR_IMAGE_TAG}")
-  fi
-  if [[ -n "${AIRADAR_REGISTRY:-}" ]]; then
-    env_args+=("AIRADAR_REGISTRY=${AIRADAR_REGISTRY}")
-  fi
-  sudo ${env_args[@]+"${env_args[@]}"} "${AIRADAR_DOCKER[@]:1}" compose "$@"
+  sudo "${AIRADAR_DOCKER[@]:1}" compose "$@"
 }
 
 # 把镜像版本写入 compose 使用的 .env，保证后续手动 up -d 仍指向当前版本
