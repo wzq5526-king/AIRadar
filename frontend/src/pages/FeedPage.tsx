@@ -12,6 +12,18 @@ const TIER_LABEL: Record<string, string> = {
   unknown: '未知',
 }
 
+// 与后端 backend/airadar/resources/classify.py 的 CATEGORY_RULES 保持一致
+const CATEGORY_LABEL: Record<string, string> = {
+  model: '模型',
+  framework: '框架',
+  tool: '工具',
+  infra: '基础设施',
+  research: '研究',
+  product: '产品',
+  industry: '产业',
+  other: '其他',
+}
+
 export default function FeedPage() {
   const quota = useQuota()
   const [data, setData] = useState<ItemListOut | null>(null)
@@ -98,20 +110,21 @@ export default function FeedPage() {
         {data?.items.map((item) => (
           <div className="item-row" key={item.id}>
             <div className="item-title">
-              <Link to={`/items/${item.id}`}>{item.title}</Link>
+              <Link to={`/items/${item.id}`}>{item.title_zh ?? item.title}</Link>
+              {item.title_zh && <p className="item-title-origin">{item.title}</p>}
             </div>
             <div className="item-meta">
               <span className={`badge ${item.source_tier}`}>
                 {TIER_LABEL[item.source_tier] ?? item.source_tier}
               </span>
+              {item.categories.map((category) => (
+                <span className={`badge cat-${category}`} key={`cat-${category}`}>
+                  {CATEGORY_LABEL[category] ?? category}
+                </span>
+              ))}
               <span>{item.source}</span>
               {item.published_at && <span>{item.published_at.slice(0, 10)}</span>}
               <span>评分 {item.score.toFixed(2)}</span>
-              {item.tags.map((tag) => (
-                <span className="badge" key={tag}>
-                  {tag}
-                </span>
-              ))}
             </div>
             {item.summary && <p className="item-summary">{item.summary}</p>}
           </div>

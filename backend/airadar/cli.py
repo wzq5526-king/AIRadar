@@ -136,6 +136,47 @@ def cmd_sync_items(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_translate_items(args: argparse.Namespace) -> int:
+    """翻译英文条目标题为中文。"""
+    import asyncio
+
+    from airadar.resources.trendradar import translate_items_async
+
+    with session_scope() as db:
+        items = list(db.execute(select(Item)).scalars())
+        if args.limit:
+            items = items[: args.limit]
+        pending = [i for i in items if not i.title_zh and i.title]
+        print(f"总条数 {len(items)} | 待翻译 {len(pending)}")
+        if not pending:
+            print("无需翻译")
+            return 0
+        count = asyncio.run(translate_items_async(db, pending))
+
+    print(f"翻译完成：{count}/{len(pending)}")
+    return 0
+
+
+def cmd_reclassify_items(args: argparse.Namespace) -> int:
+    """重新计算所有条目的分类标签。"""
+    from airadar.resources.classify import category_labels, classify_item
+
+    with session_scope() as db:
+        items = list(db.execute(select(Item)).scalars())
+        changed = 0
+        for item in items:
+            categories = classify_item(item.title)
+            tags = category_labels(categories)
+            if item.categories != categories or item.tags != tags:
+                item.categories = categories
+                item.tags = tags
+                changed += 1
+        db.commit()
+
+    print(f"重新分类完成：共 {len(items)} 条，更新 {changed} 条")
+    return 0
+
+
 def cmd_sync_trendradar(args: argparse.Namespace) -> int:
     """从 TrendRadar 的 SQLite 存储投影资讯（只读上游）。"""
     from airadar.resources.trendradar import sync_items
@@ -260,6 +301,13 @@ def main() -> int:
         help="保留社区源中命中 AI 关键词的条目（默认只保留 AI 垂直信源）",
     )
     p_prune.set_defaults(func=cmd_prune_non_ai)
+
+    p_tr_items = sub.add_parser("translate-items", help="翻译英文条目标题")
+    p_tr_items.add_argument("--limit", type=int, default=0, help="最多翻译多少条（0=不限）")
+    p_tr_items.set_defaults(func=cmd_translate_items)
+
+    p_reclass = sub.add_parser("reclassify-items", help="重新计算条目分类")
+    p_reclass.set_defaults(func=cmd_reclassify_items)
 
     args = parser.parse_args()
     return args.func(args)

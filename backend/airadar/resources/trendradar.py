@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from airadar.core.logging import get_logger
 from airadar.providers.search import canonicalize_url
+from airadar.resources.classify import category_labels, classify_item
 from airadar.storage.models import Item
 
 logger = get_logger("trendradar")
@@ -346,6 +347,49 @@ def _read_rss_db(db_path: Path) -> list[dict]:
         return []
 
 
+async def translate_items_async(db: Session, items: list[Item]) -> int:
+    """异步翻译一批条目的标题，写入 title_zh 并提交。
+
+    返回成功翻译的条数。翻译失败不影响其他条目。
+    """
+    import asyncio
+
+    from airadar.providers.translate import TranslationError, translate_text
+
+    targets = [
+        item
+        for item in items
+        if item.title and not _is_chinese(item.title) and not item.title_zh
+    ]
+    if not targets:
+        return 0
+
+    logger.info("translate.start", count=len(targets))
+    sem = asyncio.Semaphore(3)  # 并发限制，避免触发 API 限流
+    succeeded = 0
+
+    async def translate_one(item: Item) -> None:
+        nonlocal succeeded
+        async with sem:
+            try:
+                result = await translate_text(item.title, "en", "zh-CN")
+            except TranslationError as exc:
+                logger.warning("translate.failed", item_id=item.id, error=str(exc))
+                return
+            item.title_zh = result[:512]
+            succeeded += 1
+
+    await asyncio.gather(*(translate_one(item) for item in targets))
+    db.commit()
+    logger.info("translate.done", translated=succeeded, total=len(targets))
+    return succeeded
+
+
+def _is_chinese(text: str) -> bool:
+    """判断文本是否含中文。"""
+    return any("一" <= ch <= "鿿" for ch in text)
+
+
 def sync_items(
     db: Session,
     db_dir: Path,
@@ -363,6 +407,10 @@ def sync_items(
 
     vertical_only 是必要的：社区源（微博、知乎、头条等）里命中 AI 关键词的
     多是蹭热点内容，如"用AI将24岁牺牲的英雄带到航展"，对学习无价值。
+
+    同时为每条资讯写入分类（categories / tags）。
+    英文标题的翻译由 translate_items_async 单独执行，不在此处进行——
+    网络请求不应阻塞入库流程。
     """
     source_rows = read_trendradar_items(db_dir, days=days)
     created = 0
@@ -370,6 +418,7 @@ def sync_items(
     skipped = 0
     filtered = 0
     not_vertical = 0
+    need_translate = 0
 
     for row in source_rows:
         canonical = canonicalize_url(row["url"])
@@ -392,6 +441,10 @@ def sync_items(
         rank_bonus = max(0.0, 0.05 - min(row["rank"], 20) * 0.0025)
         score = round(min(score + rank_bonus, 1.0), 3)
 
+        # 分类：判断这条资讯属于技术/模型/框架等哪一类
+        categories = classify_item(row["title"])
+        tags = category_labels(categories)
+
         if existing is None:
             db.add(
                 Item(
@@ -404,22 +457,30 @@ def sync_items(
                     source_tier=tier,
                     published_at=row["published_at"],
                     score=score,
-                    tags=[row["platform_id"]] if row["platform_id"] else [],
+                    tags=tags,
+                    categories=categories,
                     upstream_version="v6.12.0",
                 )
             )
             created += 1
+            if not _is_chinese(row["title"]):
+                need_translate += 1
         else:
             existing.title = row["title"]
             existing.score = max(existing.score, score)
             existing.source_tier = tier
+            existing.categories = categories
+            existing.tags = tags
             if row.get("summary"):
                 existing.summary = _clean_summary(row["summary"])
             if row["published_at"]:
                 existing.published_at = row["published_at"]
+            if not existing.title_zh and not _is_chinese(row["title"]):
+                need_translate += 1
             updated += 1
 
     db.commit()
+
     result = {
         "read": len(source_rows),
         "created": created,
@@ -427,6 +488,7 @@ def sync_items(
         "skipped": skipped,
         "filtered": filtered,
         "not_vertical": not_vertical,
+        "need_translate": need_translate,
     }
     logger.info("trendradar.synced", **result)
     return result

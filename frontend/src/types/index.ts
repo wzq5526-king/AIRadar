@@ -28,6 +28,7 @@ export interface MeOut {
 export interface ItemOut {
   id: number
   title: string
+  title_zh: string | null
   url: string
   summary: string | null
   source: string
@@ -35,6 +36,7 @@ export interface ItemOut {
   published_at: string | null
   score: number
   tags: string[]
+  categories: string[]
 }
 
 export interface ItemListOut {

@@ -20,6 +20,18 @@ const KIND_LABEL: Record<string, string> = {
   reference: '参考资料',
 }
 
+// 与后端 backend/airadar/resources/classify.py 的 CATEGORY_RULES 保持一致
+const CATEGORY_LABEL: Record<string, string> = {
+  model: '模型',
+  framework: '框架',
+  tool: '工具',
+  infra: '基础设施',
+  research: '研究',
+  product: '产品',
+  industry: '产业',
+  other: '其他',
+}
+
 const STATUS_LABEL: Record<string, string> = {
   idle: '待处理',
   resolving: '识别实体中',
@@ -174,12 +186,28 @@ export default function ItemDetailPage() {
 
   return (
     <>
-      <h1 className="page-title">{detail.item.title}</h1>
+      <h1 className="page-title">{detail.item.title_zh ?? detail.item.title}</h1>
+      {detail.item.title_zh && (
+        <p className="page-desc" style={{ marginTop: 4 }}>
+          {detail.item.title}
+        </p>
+      )}
       <p className="page-desc">
         <Link to="/feed">← 返回资讯流</Link>
         {detail.item.source && <> · 来源 {detail.item.source}</>}
         {detail.item.published_at && <> · {detail.item.published_at.slice(0, 10)}</>}
       </p>
+
+      {detail.item.categories.length > 0 && (
+        <p className="page-desc" style={{ marginTop: 4 }}>
+          分类：
+          {detail.item.categories.map((category) => (
+            <span className={`badge cat-${category}`} key={category}>
+              {CATEGORY_LABEL[category] ?? category}
+            </span>
+          ))}
+        </p>
+      )}
 
       {error && <div className="error-box">{error}</div>}
 

@@ -19,7 +19,7 @@ from airadar.core.config import get_settings
 from airadar.core.logging import configure_logging, get_logger
 from airadar.research.service import record_event
 from airadar.storage.db import session_scope
-from airadar.storage.models import ResearchJob
+from airadar.storage.models import Item, ResearchJob
 
 logger = get_logger("worker")
 
@@ -125,10 +125,11 @@ async def sync_trendradar_periodically(worker_id: str, interval_seconds: int = 9
     """定期从 TrendRadar 投影资讯。
 
     采集是全局共享的，任何一个用户触发都会更新同一份 items 表。
+    投影完成后异步补齐英文标题的中文翻译。
     """
     from pathlib import Path
 
-    from airadar.resources.trendradar import sync_items
+    from airadar.resources.trendradar import sync_items, translate_items_async
 
     settings = get_settings()
     trendradar_dir = Path(settings.trendradar_output_dir)
@@ -140,7 +141,9 @@ async def sync_trendradar_periodically(worker_id: str, interval_seconds: int = 9
             last_sync = now
             try:
                 with session_scope() as db:
-                    sync_items(db, trendradar_dir, days=3)
+                    result = sync_items(db, trendradar_dir, days=3)
+                    if result.get("need_translate"):
+                        await translate_items_async(db, list(db.execute(select(Item)).scalars()))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("worker.trendradar_sync_failed", error=str(exc))
         await asyncio.sleep(60)

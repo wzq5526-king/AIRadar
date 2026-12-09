@@ -68,6 +68,7 @@ def list_items(
             ItemOut(
                 id=i.id,
                 title=i.title,
+                title_zh=i.title_zh,
                 url=i.url,
                 summary=i.summary,
                 source=i.source,
@@ -75,6 +76,7 @@ def list_items(
                 published_at=i.published_at,
                 score=i.score,
                 tags=list(i.tags or []),
+                categories=list(i.categories or []),
             )
             for i in rows
         ],
@@ -133,6 +135,7 @@ def get_item(
         item=ItemOut(
             id=item.id,
             title=item.title,
+            title_zh=item.title_zh,
             url=item.url,
             summary=item.summary,
             source=item.source,
@@ -140,6 +143,7 @@ def get_item(
             published_at=item.published_at,
             score=item.score,
             tags=list(item.tags or []),
+            categories=list(item.categories or []),
         ),
         entities=[
             EntityOut(

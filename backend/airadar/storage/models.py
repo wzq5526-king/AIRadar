@@ -117,6 +117,8 @@ class Item(Base):
     url: Mapped[str] = mapped_column(String(1024))
     canonical_url: Mapped[str] = mapped_column(String(1024), unique=True, index=True)
     summary: Mapped[str | None] = mapped_column(Text)
+    title_zh: Mapped[str | None] = mapped_column(String(512))
+    categories: Mapped[list] = mapped_column(JSON, default=list)
     source: Mapped[str] = mapped_column(String(128), index=True)
     source_tier: Mapped[str] = mapped_column(String(16), default="unknown")
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)

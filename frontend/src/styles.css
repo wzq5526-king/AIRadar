@@ -13,6 +13,10 @@
   --warning-soft: #faeeda;
   --danger: #a32d2d;
   --danger-soft: #fcebeb;
+  --info: #0b5d7a;
+  --info-soft: #e2f2f8;
+  --purple: #5b3d9e;
+  --purple-soft: #eee9fa;
   --radius: 12px;
   --radius-sm: 8px;
 }
@@ -252,6 +256,50 @@ textarea:focus {
 .badge.danger {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+/* 资讯分类徽章：与来源级别徽章区分，用不同色系表示内容类型 */
+.badge.cat-model {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.badge.cat-framework {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.badge.cat-tool {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.badge.cat-infra {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.badge.cat-research {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+.badge.cat-product {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.badge.cat-industry {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* 英文原标题：中文译名下方的次要信息 */
+.item-title-origin {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+  margin: 3px 0 0;
 }
 
 .list-block {

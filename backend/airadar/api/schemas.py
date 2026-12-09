@@ -46,6 +46,7 @@ class MeOut(BaseModel):
 class ItemOut(BaseModel):
     id: int
     title: str
+    title_zh: str | None = None
     url: str
     summary: str | None = None
     source: str
@@ -53,6 +54,7 @@ class ItemOut(BaseModel):
     published_at: datetime | None = None
     score: float
     tags: list[str] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list)
 
 
 class ItemListOut(BaseModel):
