@@ -32,6 +32,9 @@ log "解压源码包: $SOURCE_TARBALL"
 tar -xzf "$SOURCE_TARBALL" -C "$SOURCE_DIR"
 printf '%s\n' "$TAG" > "$MARKER"
 
+# 归档中的脚本可能没有执行位，统一补齐，避免直接调用时 Permission denied
+chmod +x "$SOURCE_DIR/deploy/scripts"/*.sh
+
 # 2. 刷新服务器上的编排文件与脚本
 # deploy/.env（镜像版本与仓库前缀）属于服务器本地配置，不在仓库中覆盖。
 cp -R --remove-destination "$SOURCE_DIR/deploy/compose.yml" "$DEPLOY_DIR/compose.yml"

@@ -49,7 +49,7 @@ airadar_docker compose stop airadar-api airadar-worker 2>&1 | tee -a "$LOG_FILE"
 airadar_docker compose up -d --pull never 2>&1 | tee -a "$LOG_FILE"
 
 # 4. 健康检查
-if ! "$SCRIPT_DIR/healthcheck.sh" 2>&1 | tee -a "$LOG_FILE"; then
+if ! bash "$SCRIPT_DIR/healthcheck.sh" 2>&1 | tee -a "$LOG_FILE"; then
   log "回滚后健康检查失败，请人工介入"
   exit 1
 fi

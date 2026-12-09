@@ -47,12 +47,12 @@ log "===== 部署开始 (tag=$TAG, mode=$IMAGE_MODE) ====="
 
 # 1. 检查目标版本和运行条件
 log "[1/8] Preflight"
-"$SCRIPT_DIR/preflight.sh" "$TAG" | tee -a "$LOG_FILE"
+bash "$SCRIPT_DIR/preflight.sh" "$TAG" | tee -a "$LOG_FILE"
 
 # 2. 准备镜像
 if [[ "$IMAGE_MODE" == "build" ]]; then
   log "[2/8] 本地构建镜像"
-  "$SCRIPT_DIR/build-images.sh" "$TAG" 2>&1 | tee -a "$LOG_FILE"
+  bash "$SCRIPT_DIR/build-images.sh" "$TAG" 2>&1 | tee -a "$LOG_FILE"
 else
   log "[2/8] 拉取镜像"
   airadar_docker compose pull 2>&1 | tee -a "$LOG_FILE"
@@ -60,7 +60,7 @@ fi
 
 # 3. 迁移前生成一致性备份
 log "[3/8] 部署前备份"
-"$SCRIPT_DIR/backup.sh" pre-deploy 2>&1 | tee -a "$LOG_FILE"
+bash "$SCRIPT_DIR/backup.sh" pre-deploy 2>&1 | tee -a "$LOG_FILE"
 
 # 4. 迁移期间停止写入 SQLite
 log "[4/8] 停止 API 与 Worker"
@@ -81,7 +81,7 @@ fi
 
 # 7. 验证服务可用性
 log "[7/8] 健康检查"
-if ! "$SCRIPT_DIR/healthcheck.sh" 2>&1 | tee -a "$LOG_FILE"; then
+if ! bash "$SCRIPT_DIR/healthcheck.sh" 2>&1 | tee -a "$LOG_FILE"; then
   log "[8/8] 健康检查失败"
   log "部署失败。上一版本仍可通过 rollback.sh 恢复。"
   exit 1
