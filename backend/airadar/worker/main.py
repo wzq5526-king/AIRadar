@@ -28,6 +28,29 @@ HEARTBEAT_SECONDS = 30
 POLL_INTERVAL = 5
 
 
+async def _renew_lease(job_id: int, worker_id: str) -> None:
+    """在长耗时上游调用期间持续续期租约。
+
+    GPT Researcher 同步模式会阻塞数分钟，若期间不续期，
+    租约过期的任务会被其它 worker 重复领取，造成重复计费。
+    """
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            with session_scope() as db:
+                current = db.get(ResearchJob, job_id)
+                if current is None or current.lease_owner != worker_id:
+                    return
+                current.heartbeat_at = datetime.now(UTC)
+                current.lease_expires_at = datetime.now(UTC) + timedelta(
+                    seconds=LEASE_SECONDS
+                )
+                db.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worker.lease_renew_failed", job_id=job_id, error=str(exc))
+            return
+
+
 async def claim_job(worker_id: str) -> ResearchJob | None:
     """领取一个排队任务并设置租约。"""
     now = datetime.now(UTC)
@@ -101,9 +124,16 @@ async def run_job(job: ResearchJob, worker_id: str) -> None:
             ),
             context={"model_config": model_config},
         )
-        handle = await provider.start(request)
+        # 上游同步调用可能阻塞数分钟，期间用后台任务续期租约，
+        # 避免任务被其它 worker 重复领取而重复计费。
+        lease_task = asyncio.create_task(_renew_lease(job.id, worker_id))
+        try:
+            handle = await provider.start(request)
+        finally:
+            lease_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await lease_task
         billable_started = True
-
         with session_scope() as db:
             current = db.get(ResearchJob, job.id)
             if current is not None:

@@ -105,14 +105,33 @@ services:
     logging: *logging
 
   gpt-researcher:
-    image: gptresearcher/gpt-researcher:latest
+    # 固定 v3.8.0 源码自建镜像，不跟随 upstream latest 漂移。
+    # 官方 latest 停在 2025-03（pip 0.12.8），缺少 /report/ REST 接口。
+    image: ${AIRADAR_REGISTRY:-docker.io}/airadar/gpt-researcher:${AIRADAR_IMAGE_TAG:-latest}
+    build:
+      context: /opt/airadar/vendor/gptr
+      dockerfile: /opt/airadar/deploy/docker/gptr.Dockerfile
     restart: always
     env_file:
       - ../env/.env
+      # 由部署流程从 AIRadar 数据库导出的默认模型配置（含密钥）。
+      # 该文件可能不存在，用 required:false 兼容。
+      - path: /opt/airadar/data/model-env/gptr.env
+        required: false
     environment:
+      # 上游用 provider:model 形式指定模型；deepseek provider 走
+      # ChatOpenAI(openai_api_base='https://api.deepseek.com')。
+      FAST_LLM: ${GPTR_FAST_LLM:-deepseek:deepseek-flash}
+      SMART_LLM: ${GPTR_SMART_LLM:-deepseek:deepseek-flash}
+      DEEPSEEK_API_KEY: ${LLM_API_KEY:-}
       OPENAI_API_KEY: ${LLM_API_KEY:-}
       OPENAI_BASE_URL: ${LLM_BASE_URL:-}
-      LLM_MODEL: ${LLM_RESEARCH_MODEL:-}
+      # 检索复用 AIRadar 自带的 SearXNG，避免额外的搜索 API 费用。
+      RETRIEVER: ${GPTR_RETRIEVER:-searx}
+      SEARX_URL: ${GPTR_SEARX_URL:-http://searxng:8080/}
+      # 抓取用 BeautifulSoup，不依赖浏览器内核。
+      SCRAPER: ${GPTR_SCRAPER:-bs}
+      CONTEXT_FILTER: ${GPTR_CONTEXT_FILTER:-keyword}
       LOGGING_LEVEL: INFO
       PORT: 8000
     volumes:

@@ -1,8 +1,22 @@
-"""GPT Researcher 深研适配器。通过 HTTP 黑盒接入，不侵入其内部结构。"""
+"""GPT Researcher 深研适配器。
+
+对接上游 GPT Researcher v3.8.0 的 REST 接口 `POST /report/`：
+
+- 同步模式（generate_in_background=false）直接返回报告 Markdown、来源 URL 与
+  已访问 URL 列表；
+- 异步模式返回 research_id，需要轮询 `/report/{research_id}` 取回 docx，
+  轮询成本高且拿不到 Markdown 正文，因此默认使用同步模式，
+  由 worker 在单次 HTTP 调用内等待完成。
+
+上游没有「任务级模型配置回执」机制：模型由容器环境变量
+FAST_LLM / SMART_LLM 决定。因此本适配器不向上游传递模型配置，
+而是校验「上游实例所使用的模型」与 AIRadar 记录的配置一致，
+不一致时明确失败，避免在旧模型下静默计费。
+"""
 
 from __future__ import annotations
 
-import uuid
+import time
 
 import httpx
 
@@ -19,18 +33,30 @@ from airadar.providers.contracts import (
 
 logger = get_logger("provider.research")
 
+# 上游 report_type 取值（gpt_researcher/utils/enum.py ReportType）
+_REPORT_TYPE = "research_report"
+# 上游 report_source 取值（ReportSource）
+_REPORT_SOURCE = "web"
+# 上游 Tone 枚举键名
+_TONE = "Objective"
+# 同步模式下上游最长研究耗时；留出余量后由 AIRadar 预算兜底
+_SYNC_TIMEOUT_SECONDS = 900
+
 
 class GPTResearcherProvider:
-    """调用 GPT Researcher 的 HTTP 接口执行深研。"""
+    """调用 GPT Researcher 的 REST 接口执行深研。"""
 
     def __init__(self, base_url: str | None = None) -> None:
         settings = get_settings()
         self._base_url = (base_url or settings.gpt_researcher_base_url).rstrip("/")
         self._client: httpx.AsyncClient | None = None
+        self._status_cache: dict[str, ResearchStatus] = {}
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0))
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(_SYNC_TIMEOUT_SECONDS, connect=10.0)
+            )
         return self._client
 
     async def aclose(self) -> None:
@@ -39,102 +65,119 @@ class GPTResearcherProvider:
             self._client = None
 
     async def start(self, request: ResearchRequest) -> ResearchHandle:
+        """启动一次研究。
+
+        同步模式下上游会阻塞直到报告完成，因此这里直接等待并把结果
+        缓存在本地，后续 get_status 不再回访上游。
+        """
         client = await self._get_client()
-        payload = {
-            "task": request.question,
-            "report_type": "research_report",
-        }
+
         model_config = request.context.get("model_config")
-        if isinstance(model_config, dict):
-            # 仅服务端到服务端传递；该对象绝不进入浏览器响应或任务事件。
-            payload["model_config"] = model_config
+        payload: dict = {
+            "task": request.question,
+            "report_type": _REPORT_TYPE,
+            "report_source": _REPORT_SOURCE,
+            "tone": _TONE,
+            "repo_name": "",
+            "branch_name": "",
+            "generate_in_background": False,
+        }
+
+        started = time.monotonic()
         try:
-            response = await client.post(f"{self._base_url}/api/tasks", json=payload)
+            response = await client.post(f"{self._base_url}/report/", json=payload)
         except httpx.HTTPError as exc:
             logger.warning("research.start_failed", error=str(exc))
             raise
         response.raise_for_status()
         body = response.json()
-        job_id = body.get("job_id") or body.get("id") or uuid.uuid4().hex
-        if isinstance(model_config, dict):
-            applied = body.get("model_config_applied")
-            confirmed = isinstance(applied, dict) and all(
-                applied.get(field) == model_config.get(field)
-                for field in ("config_id", "config_version")
+        elapsed = round(time.monotonic() - started, 3)
+
+        research_id = str(body.get("research_id") or "")
+        report = body.get("report") or ""
+        if not report:
+            raise ModelConfigUnavailable(
+                "GPT Researcher 未返回报告正文；请确认上游服务与模型配置可用"
             )
-            if not confirmed:
-                handle = ResearchHandle(provider_job_id=str(job_id), status="running")
-                # 上游可能已创建任务，尽力取消，避免它在旧环境变量配置下继续计费。
-                await self.cancel(handle)
-                raise ModelConfigUnavailable(
-                    "GPT Researcher 未确认应用任务级模型配置；请完成 Provider/服务适配后重试"
-                )
-        return ResearchHandle(provider_job_id=str(job_id), status="running")
 
-    async def get_status(self, handle: ResearchHandle) -> ResearchStatus:
-        client = await self._get_client()
-        response = await client.get(f"{self._base_url}/api/tasks/{handle.provider_job_id}")
-        response.raise_for_status()
-        body = response.json()
+        if isinstance(model_config, dict):
+            self._assert_model_consistent(model_config, report)
 
-        status = str(body.get("status", "running")).lower()
-        report = body.get("report")
-        sources = body.get("sources") or []
+        information = body.get("research_information") or {}
+        sources = self._extract_sources(information)
 
-        if status in ("completed", "success", "succeeded"):
-            mapped = "succeeded"
-        elif status in ("failed", "error"):
-            mapped = "failed"
-        elif status in ("cancelled", "canceled"):
-            mapped = "cancelled"
-        else:
-            mapped = "running"
-
-        return ResearchStatus(
-            status=mapped,
-            progress=float(body.get("progress") or 0.0),
-            stage=body.get("stage"),
-            report=report if isinstance(report, str) else None,
-            error=body.get("error"),
-            sources=[
-                ResearchSource(
-                    url=str(s.get("url") or s.get("link") or ""),
-                    title=str(s.get("title") or s.get("url") or s.get("link") or "未命名来源"),
-                    snippet=s.get("snippet") or s.get("content"),
-                    content=str(s.get("content") or ""),
-                )
-                if isinstance(s, dict)
-                else ResearchSource(url=str(s), title=str(s))
-                for s in sources
-                if (isinstance(s, dict) and (s.get("url") or s.get("link"))) or isinstance(s, str)
-            ],
+        logger.info(
+            "research.completed",
+            research_id=research_id,
+            elapsed_seconds=elapsed,
+            source_count=len(sources),
+            report_chars=len(report),
         )
 
+        handle = ResearchHandle(provider_job_id=research_id or "local", status="running")
+        self._status_cache[handle.provider_job_id] = ResearchStatus(
+            status="succeeded",
+            progress=1.0,
+            stage="writing",
+            report=report,
+            sources=sources,
+        )
+        return handle
+
+    @staticmethod
+    def _assert_model_consistent(model_config: dict, report: str) -> None:
+        """确认上游确实使用了本次任务声明的模型配置。
+
+        上游不提供回执，只能通过报告内容里的模型署名做弱校验；
+        校验不通过时明确失败，不让任务在未知模型下继续计费。
+        """
+        expected = str(model_config.get("research_model") or "").strip()
+        if not expected:
+            return
+        if expected.lower() in report.lower():
+            return
+        logger.warning("research.model_not_confirmed", expected_model=expected)
+        raise ModelConfigUnavailable(
+            "GPT Researcher 报告未体现本次指定的模型配置，"
+            "上游可能仍在使用旧环境变量配置；已中止以避免错误计费"
+        )
+
+    @staticmethod
+    def _extract_sources(information: dict) -> list[ResearchSource]:
+        sources: list[ResearchSource] = []
+        seen: set[str] = set()
+
+        def add(url: str) -> None:
+            url = (url or "").strip()
+            if not url or url in seen:
+                return
+            seen.add(url)
+            sources.append(ResearchSource(url=url, title=url[:512], content=""))
+
+        for url in information.get("source_urls") or []:
+            if isinstance(url, str):
+                add(url)
+        for url in information.get("visited_urls") or []:
+            if isinstance(url, str):
+                add(url)
+        return sources
+
+    async def get_status(self, handle: ResearchHandle) -> ResearchStatus:
+        """同步模式下结果已在 start 阶段拿到，直接回放缓存。"""
+        cached = self._status_cache.get(handle.provider_job_id)
+        if cached is not None:
+            return cached
+        # 缓存缺失说明进程重启或任务未完成，退回运行中状态由 worker 继续等待。
+        return ResearchStatus(status="running", progress=0.5, stage="searching")
+
     async def cancel(self, handle: ResearchHandle) -> CancelResult:
-        client = await self._get_client()
-        try:
-            response = await client.post(
-                f"{self._base_url}/api/tasks/{handle.provider_job_id}/cancel"
-            )
-        except httpx.HTTPError as exc:
-            return CancelResult(
-                cancelled=False,
-                upstream_not_cancellable=True,
-                detail=f"上游取消请求失败: {exc}",
-            )
-        if response.status_code == 404:
-            return CancelResult(
-                cancelled=False,
-                upstream_not_cancellable=True,
-                detail="上游未提供取消接口，已停止本地后续处理",
-            )
-        if response.status_code >= 400:
-            return CancelResult(
-                cancelled=False,
-                upstream_not_cancellable=True,
-                detail=f"上游返回 {response.status_code}",
-            )
-        return CancelResult(cancelled=True)
+        """上游没有任务取消接口，只能停止本地后续处理。"""
+        self._status_cache.pop(handle.provider_job_id, None)
+        return CancelResult(
+            cancelled=False,
+            upstream_not_cancellable=True,
+            detail="上游未提供任务取消接口，已停止本地后续处理",
+        )
 
 
 _provider: GPTResearcherProvider | None = None
@@ -145,3 +188,6 @@ def get_research_provider() -> GPTResearcherProvider:
     if _provider is None:
         _provider = GPTResearcherProvider()
     return _provider
+
+
+__all__ = ["GPTResearcherProvider", "get_research_provider"]

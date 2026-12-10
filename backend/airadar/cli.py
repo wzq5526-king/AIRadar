@@ -256,6 +256,55 @@ def cmd_prune_non_ai(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_model_env(args: argparse.Namespace) -> int:
+    """把数据库中的默认模型配置导出为环境变量文件。
+
+    GPT Researcher 通过容器环境变量读取模型与密钥，
+    无法直接访问 AIRadar 数据库，因此由部署流程调用本命令同步。
+    密钥只写入目标文件，不打印到终端。
+    """
+    from pathlib import Path
+
+    from sqlalchemy import select
+
+    from airadar.storage.models import ModelConfig
+
+    output = Path(args.output)
+    with session_scope() as db:
+        config = db.execute(
+            select(ModelConfig).where(
+                ModelConfig.is_default.is_(True), ModelConfig.deleted_at.is_(None)
+            )
+        ).scalars().first()
+        if config is None or not config.enabled:
+            print("没有可用的默认模型配置，跳过导出")
+            return 1
+
+        base_url = config.base_url.rstrip("/")
+        # 上游 provider 名与 AIRadar 的 provider_type 不同，这里按已知组合映射。
+        provider = "deepseek" if "deepseek" in base_url else "openai"
+        lines = [
+            f"LLM_API_KEY={config.api_key}",
+            f"LLM_BASE_URL={base_url}",
+            f"LLM_FAST_MODEL={config.fast_model}",
+            f"LLM_RESEARCH_MODEL={config.research_model}",
+            f"GPTR_FAST_LLM={provider}:{config.fast_model}",
+            f"GPTR_SMART_LLM={provider}:{config.research_model}",
+            f"GPTR_REASONING_EFFORT={config.reasoning_effort}",
+            f"GPTR_MAX_TOKENS={config.max_tokens}",
+        ]
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # 密钥文件只允许属主读写；部分文件系统不支持 chmod，失败不影响功能。
+    try:
+        output.chmod(0o600)
+    except OSError:
+        print("警告：无法设置密钥文件权限，请自行确认权限", file=sys.stderr)
+    print(f"已导出模型环境变量到 {output}（密钥不打印）")
+    return 0
+
+
 def cmd_rotate_transport_key(args: argparse.Namespace) -> int:
     from airadar.core.transport import rotate_transport_key
 
@@ -328,6 +377,12 @@ def main() -> int:
 
     p_rotate = sub.add_parser("rotate-transport-key", help="轮换 SealedBox X25519 密钥对")
     p_rotate.set_defaults(func=cmd_rotate_transport_key)
+
+    p_export_env = sub.add_parser(
+        "export-model-env", help="把默认模型配置导出为环境变量文件"
+    )
+    p_export_env.add_argument("--output", required=True, help="目标文件路径")
+    p_export_env.set_defaults(func=cmd_export_model_env)
 
     p_prune_keys = sub.add_parser("prune-transport-keys", help="清理已过期挑战对应的旧私钥")
     p_prune_keys.set_defaults(func=cmd_prune_transport_keys)

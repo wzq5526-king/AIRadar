@@ -40,6 +40,8 @@ def model_config_out(config: ModelConfig) -> ModelConfigOut:
         is_default=config.is_default,
         timeout_seconds=config.timeout_seconds,
         max_retries=config.max_retries,
+        max_tokens=config.max_tokens,
+        reasoning_effort=config.reasoning_effort,
         config_version=config.config_version,
         last_test_status=config.last_test_status,
         last_tested_at=config.last_tested_at,
@@ -97,8 +99,9 @@ async def run_connection_test(config: ModelConfig, role: str) -> dict[str, str |
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": "Reply with OK."}],
-        "max_tokens": 1,
-        "temperature": 0,
+        # 推理模型的思考 token 也会计入输出预算，给足最小额度避免空响应。
+        "max_tokens": max(config.max_tokens, 256),
+        "reasoning_effort": config.reasoning_effort,
     }
     try:
         async with httpx.AsyncClient(
@@ -164,6 +167,8 @@ def create_config(
         is_default=False,
         timeout_seconds=payload.timeout_seconds,
         max_retries=payload.max_retries,
+        max_tokens=payload.max_tokens,
+        reasoning_effort=payload.reasoning_effort,
         created_by=admin.id,
     )
     db.add(config)
@@ -215,7 +220,8 @@ async def patch_config(
     if config.is_default and values.get("enabled") is False:
         _replacement(db, config, payload.replacement_default_id)
     call_fields = {
-        "base_url", "api_key", "fast_model", "research_model", "timeout_seconds", "max_retries"
+        "base_url", "api_key", "fast_model", "research_model", "timeout_seconds",
+        "max_retries", "max_tokens", "reasoning_effort",
     }
     changed = any(field in values and values[field] != getattr(config, field) for field in call_fields)
     for field, value in values.items():

@@ -63,6 +63,67 @@ class CardDraft(BaseModel):
     recommended_questions: list[str] = Field(default_factory=list)
 
 
+CARD_SCHEMA_HINT: dict = {
+    "type": "object",
+    "properties": {
+        "overview": {"type": "string"},
+        "why_it_matters": {"type": "string"},
+        "goals": {"type": "array", "items": {"type": "string"}},
+        "prerequisites": {"type": "array", "items": {"type": "string"}},
+        "steps": {"type": "array", "items": {"type": "string"}},
+        "practices": {"type": "array", "items": {"type": "string"}},
+        "resource_ids": {"type": "array", "items": {"type": "integer"}},
+        "recommended_questions": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "overview",
+        "why_it_matters",
+        "goals",
+        "prerequisites",
+        "steps",
+        "practices",
+        "resource_ids",
+        "recommended_questions",
+    ],
+}
+
+
+def _normalize_card_data(data: dict) -> dict:
+    """兜底归一化模型输出：把对象型数组元素压成纯文本。
+
+    模型偶尔会把字符串数组的元素写成 {"task": "..."} 这样的对象。
+    这里只做可预期的收敛，不掩盖内容缺失；无法提取文本的元素会被丢弃。
+    """
+    normalized = dict(data)
+    string_fields = (
+        "goals",
+        "prerequisites",
+        "steps",
+        "practices",
+        "recommended_questions",
+    )
+    for field in string_fields:
+        value = normalized.get(field)
+        if not isinstance(value, list):
+            continue
+        items: list[str] = []
+        for entry in value:
+            if isinstance(entry, str):
+                items.append(entry)
+            elif isinstance(entry, dict):
+                parts = [
+                    str(v).strip()
+                    for v in entry.values()
+                    if isinstance(v, (str, int, float)) and str(v).strip()
+                ]
+                if parts:
+                    items.append("：".join(parts))
+            elif isinstance(entry, (int, float)):
+                items.append(str(entry))
+        normalized[field] = items
+    return normalized
+
+
 def build_idempotency_key(
     user_id: int,
     item_id: int,
@@ -157,9 +218,14 @@ def build_card_prompt(item: Item, entities: list[str], resources: list[Resource]
         "你是 AIRadar 的快速入门学习规划助手。你只能基于给定资讯与已验证资源生成学习卡。"
         "严格规则：1) 只允许在 resource_ids 中列出给定资源的 id，禁止编造任何 URL；"
         "2) 内容必须围绕当前这条资讯，不得输出通用模板；"
-        "3) 只输出 JSON，字段为 overview、why_it_matters、goals、prerequisites、steps、practices、resource_ids、recommended_questions；"
+        "3) 只输出一个 JSON 对象，字段为 overview、why_it_matters、goals、prerequisites、"
+        "steps、practices、resource_ids、recommended_questions；"
         "4) overview 说明这次发生了什么，why_it_matters 说明为什么值得关注；"
-        "goals 2-4 条，prerequisites 1-4 条，steps 3-6 个学习/操作步骤，practices 1-3 条，"
+        "5) goals、prerequisites、steps、practices、recommended_questions 这五个字段的值"
+        "必须是「字符串数组」，每个元素都是一段纯文本字符串，"
+        "严禁把元素写成对象（例如 {\"task\": \"...\"}）或嵌套结构；"
+        "resource_ids 必须是「整数数组」；"
+        "6) goals 2-4 条，prerequisites 1-4 条，steps 3-6 个学习/操作步骤，practices 1-3 条，"
         "每个实践都必须包含可完成的小任务和明确验收标准；"
         "resource_ids 从给定资源 id 中选择 0-8 个，recommended_questions 2-3 条。"
         "没有资源时保留空列表并说明原因，不得用无关链接补齐。"
@@ -299,12 +365,14 @@ async def generate_card(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 model_role="fast",
+                schema_hint=CARD_SCHEMA_HINT,
+                user_initiated=True,
             )
         )
 
         valid_ids = {r.id for r in resources}
         try:
-            draft = CardDraft.model_validate(result.data)
+            draft = CardDraft.model_validate(_normalize_card_data(result.data))
         except Exception as exc:  # noqa: BLE001
             raise LlmSchemaFailed(f"学习卡结构校验失败: {exc}") from exc
 

@@ -13,11 +13,22 @@ interface FormState {
   is_default: boolean
   timeout_seconds: number
   max_retries: number
+  max_tokens: number
+  reasoning_effort: ReasoningEffort
 }
+
+type ReasoningEffort = 'low' | 'high' | 'max'
+
+const REASONING_EFFORT_OPTIONS: { value: ReasoningEffort; label: string; hint: string }[] = [
+  { value: 'low', label: 'low（省）', hint: '思考预算最小，输出最快、成本最低，适合学习卡等结构化抽取' },
+  { value: 'high', label: 'high（均衡）', hint: '适度思考，兼顾质量与成本' },
+  { value: 'max', label: 'max（深）', hint: '思考最充分，最慢最贵，适合少量高质量深研' },
+]
 
 const EMPTY: FormState = {
   name: '', base_url: '', api_key: '', fast_model: '', research_model: '', enabled: true,
   is_default: false, timeout_seconds: 60, max_retries: 2,
+  max_tokens: 1024, reasoning_effort: 'low',
 }
 
 export default function ModelConfigPanel() {
@@ -66,6 +77,7 @@ export default function ModelConfigPanel() {
       name: config.name, base_url: config.base_url, api_key: '', fast_model: config.fast_model,
       research_model: config.research_model, enabled: config.enabled, is_default: config.is_default,
       timeout_seconds: config.timeout_seconds, max_retries: config.max_retries,
+      max_tokens: config.max_tokens, reasoning_effort: config.reasoning_effort,
     })
     setDirty(false)
     setError('')
@@ -83,6 +95,7 @@ export default function ModelConfigPanel() {
         name: form.name, base_url: form.base_url, fast_model: form.fast_model,
         research_model: form.research_model, enabled: form.enabled, is_default: form.is_default,
         timeout_seconds: form.timeout_seconds, max_retries: form.max_retries,
+        max_tokens: form.max_tokens, reasoning_effort: form.reasoning_effort,
       }
       if (!editingId) body.provider_type = 'openai_compatible'
       if (!editingId || form.api_key) {
@@ -154,6 +167,15 @@ export default function ModelConfigPanel() {
           <label>超时（秒）<input className="number-inline" type="number" min={5} max={300} value={form.timeout_seconds} onChange={(e) => change('timeout_seconds', Number(e.target.value))} /></label>
           <label>重试<input className="number-inline" type="number" min={0} max={5} value={form.max_retries} onChange={(e) => change('max_retries', Number(e.target.value))} /></label>
         </div>
+        <div className="toolbar">
+          <label>输出预算 max_tokens<input className="number-inline" type="number" min={256} max={200000} step={256} value={form.max_tokens} onChange={(e) => change('max_tokens', Number(e.target.value))} /></label>
+          <label>推理强度 reasoning_effort
+            <select value={form.reasoning_effort} onChange={(e) => change('reasoning_effort', e.target.value as ReasoningEffort)}>
+              {REASONING_EFFORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
+        </div>
+        <p className="page-desc">{REASONING_EFFORT_OPTIONS.find((option) => option.value === form.reasoning_effort)?.hint}推理模型的思考 token 计入 max_tokens，建议不低于 1024。</p>
         <div className="item-actions"><button className="primary" disabled={busy === 'save' || !form.name || !form.base_url || !form.fast_model || !form.research_model || (!editingId && !form.api_key)} onClick={() => void submit()}>{busy === 'save' ? '加密并保存中…' : '保存配置'}</button>{editingId && <button onClick={reset}>取消编辑</button>}</div>
       </div>
 
@@ -164,7 +186,7 @@ export default function ModelConfigPanel() {
         <div className="toolbar"><label>默认配置的替代项</label><select value={replacementId} onChange={(e) => setReplacementId(e.target.value)}><option value="">请选择</option>{rows.filter((row) => row.enabled).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></div>
         {rows.map((config) => (
           <div className="model-config-row" key={config.id}>
-            <div><strong>{config.name}</strong> {config.is_default && <span className="badge official">默认</span>} {!config.enabled && <span className="badge danger">已停用</span>}<div className="item-meta">{config.base_url} · v{config.config_version} · 快 {config.fast_model} · 研究 {config.research_model}</div><div className="item-meta">Key {config.api_key_configured ? '已配置（不回显）' : '未配置'} · 测试：{config.last_test_status}{config.last_tested_at ? ` · ${config.last_tested_at.slice(0, 19).replace('T', ' ')}` : ''}</div>{config.last_test_error && <div className="error-text">{config.last_test_error}</div>}</div>
+            <div><strong>{config.name}</strong> {config.is_default && <span className="badge official">默认</span>} {!config.enabled && <span className="badge danger">已停用</span>}<div className="item-meta">{config.base_url} · v{config.config_version} · 快 {config.fast_model} · 研究 {config.research_model}</div><div className="item-meta">推理 {config.reasoning_effort} · max_tokens {config.max_tokens}</div><div className="item-meta">Key {config.api_key_configured ? '已配置（不回显）' : '未配置'} · 测试：{config.last_test_status}{config.last_tested_at ? ` · ${config.last_tested_at.slice(0, 19).replace('T', ' ')}` : ''}</div>{config.last_test_error && <div className="error-text">{config.last_test_error}</div>}</div>
             <div className="item-actions"><button onClick={() => edit(config)}>编辑</button>{!config.is_default && <button onClick={() => void patch(config, { is_default: true })}>设为默认</button>}<button onClick={() => void patch(config, { enabled: !config.enabled, replacement_default_id: replacementId ? Number(replacementId) : null })}>{config.enabled ? '停用' : '启用'}</button><button disabled={busy === `test-${config.id}`} onClick={() => void test(config, 'fast')}>测快模型</button><button disabled={busy === `test-${config.id}`} onClick={() => void test(config, 'research')}>测研究模型</button><button className="danger-button" onClick={() => void remove(config)}>删除</button></div>
           </div>
         ))}

@@ -81,6 +81,14 @@ fi
 log "确认编排使用目标镜像: $RESOLVED_IMAGE"
 airadar_compose run --rm --no-deps airadar-api alembic upgrade head 2>&1 | tee -a "$LOG_FILE"
 
+# 5.1 导出模型配置供 GPT Researcher 使用
+# 上游通过容器环境变量读取模型与密钥，无法访问 AIRadar 数据库，
+# 因此在启动容器前把默认配置导出到 env 文件。
+log "[5.1/8] 导出模型配置到环境变量"
+airadar_compose run --rm --no-deps --entrypoint python airadar-api \
+  -m airadar.cli export-model-env --output /data/model-env/gptr.env \
+  2>&1 | tee -a "$LOG_FILE" || log "警告：模型配置导出失败，GPT Researcher 可能无法调用模型"
+
 # 6. 按目标版本更新容器
 log "[6/8] 启动容器"
 if [[ "$IMAGE_MODE" == "build" ]]; then

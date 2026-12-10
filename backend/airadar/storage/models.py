@@ -134,6 +134,8 @@ class ModelConfig(Base):
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     timeout_seconds: Mapped[float] = mapped_column(default=60.0)
     max_retries: Mapped[int] = mapped_column(Integer, default=2)
+    max_tokens: Mapped[int] = mapped_column(Integer, default=1024)
+    reasoning_effort: Mapped[str] = mapped_column(String(16), default="low")
     config_version: Mapped[int] = mapped_column(Integer, default=1)
     last_test_status: Mapped[str] = mapped_column(String(24), default="untested")
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

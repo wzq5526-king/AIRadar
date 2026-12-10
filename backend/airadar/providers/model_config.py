@@ -31,6 +31,8 @@ def ensure_env_config(db: Session) -> ModelConfig | None:
         is_default=True,
         timeout_seconds=settings.llm_timeout_seconds,
         max_retries=settings.llm_max_retries,
+        max_tokens=settings.llm_max_tokens,
+        reasoning_effort=settings.llm_reasoning_effort,
     )
     db.add(config)
     db.flush()

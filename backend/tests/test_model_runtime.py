@@ -79,7 +79,66 @@ async def test_client_cache_is_versioned_and_evicted():
 
 
 @pytest.mark.asyncio
+async def test_gpt_researcher_uses_rest_report_endpoint():
+    """适配器应调用上游 v3.8.0 的 POST /report/ 并解析报告与来源。"""
+    from airadar.providers.contracts import ResearchRequest
+    from airadar.providers.research import GPTResearcherProvider
+
+    captured: dict = {}
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "research_id": "task-123",
+                "report": "## 报告正文\n由 deepseek-flash 生成",
+                "research_information": {
+                    "source_urls": ["https://example.com/a", "https://example.com/a"],
+                    "visited_urls": ["https://example.com/b"],
+                },
+            }
+
+    class Client:
+        async def post(self, url, json=None):
+            captured["url"] = url
+            captured["payload"] = json
+            return Response()
+
+    provider = GPTResearcherProvider("http://gpt-researcher:8000")
+    provider._client = Client()
+    request = ResearchRequest(
+        question="test",
+        context={
+            "model_config": {
+                "config_id": 1,
+                "config_version": 1,
+                "research_model": "deepseek-flash",
+                "api_key": "server-only",
+            }
+        },
+    )
+    handle = await provider.start(request)
+    assert captured["url"] == "http://gpt-researcher:8000/report/"
+    assert captured["payload"]["generate_in_background"] is False
+    assert captured["payload"]["task"] == "test"
+    # 上游不接收模型配置，密钥绝不能出现在请求体中
+    assert "model_config" not in captured["payload"]
+    assert "api_key" not in str(captured["payload"])
+
+    status = await provider.get_status(handle)
+    assert status.status == "succeeded"
+    assert "报告正文" in (status.report or "")
+    urls = [source.url for source in status.sources]
+    assert urls == ["https://example.com/a", "https://example.com/b"]
+
+
+@pytest.mark.asyncio
 async def test_gpt_researcher_must_confirm_dynamic_config():
+    """报告未体现指定模型时必须明确失败，不允许在未知模型下继续计费。"""
     from airadar.core.errors import ModelConfigUnavailable
     from airadar.providers.contracts import ResearchRequest
     from airadar.providers.research import GPTResearcherProvider
@@ -91,19 +150,25 @@ async def test_gpt_researcher_must_confirm_dynamic_config():
             return None
 
         def json(self):
-            return {"job_id": "job-without-config-confirmation"}
+            # 报告里没有出现本次指定的模型
+            return {"research_id": "job-1", "report": "## 报告\n由其它模型生成"}
 
     class Client:
         async def post(self, url, json=None):
-            if json is not None:
-                assert json["model_config"]["config_version"] == 1
             return Response()
 
     provider = GPTResearcherProvider("http://gpt-researcher:8000")
     provider._client = Client()
     request = ResearchRequest(
         question="test",
-        context={"model_config": {"config_id": 1, "config_version": 1, "api_key": "server-only"}},
+        context={
+            "model_config": {
+                "config_id": 1,
+                "config_version": 1,
+                "research_model": "deepseek-flash",
+                "api_key": "server-only",
+            }
+        },
     )
     with pytest.raises(ModelConfigUnavailable):
         await provider.start(request)

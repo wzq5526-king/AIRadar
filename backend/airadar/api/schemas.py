@@ -48,6 +48,8 @@ class ModelConfigCreate(BaseModel):
     is_default: bool = False
     timeout_seconds: float = Field(default=60.0, ge=5, le=300)
     max_retries: int = Field(default=2, ge=0, le=5)
+    max_tokens: int = Field(default=1024, ge=256, le=200_000)
+    reasoning_effort: str = Field(default="low", pattern="^(low|high|max)$")
 
 
 class ModelConfigPatch(BaseModel):
@@ -62,6 +64,8 @@ class ModelConfigPatch(BaseModel):
     is_default: bool | None = None
     timeout_seconds: float | None = Field(default=None, ge=5, le=300)
     max_retries: int | None = Field(default=None, ge=0, le=5)
+    max_tokens: int | None = Field(default=None, ge=256, le=200_000)
+    reasoning_effort: str | None = Field(default=None, pattern="^(low|high|max)$")
     replacement_default_id: int | None = None
 
 
@@ -81,6 +85,8 @@ class ModelConfigOut(BaseModel):
     is_default: bool
     timeout_seconds: float
     max_retries: int
+    max_tokens: int
+    reasoning_effort: str
     config_version: int
     last_test_status: str
     last_tested_at: datetime | None = None

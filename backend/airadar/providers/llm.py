@@ -37,6 +37,8 @@ class OpenAICompatibleLLM:
         research_model: str | None = None,
         timeout_seconds: float | None = None,
         max_retries: int | None = None,
+        max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         config_id: int | None = None,
         config_version: int | None = None,
     ) -> None:
@@ -49,6 +51,12 @@ class OpenAICompatibleLLM:
         )
         self._timeout_seconds = timeout_seconds or settings.llm_timeout_seconds
         self._max_retries = settings.llm_max_retries if max_retries is None else max_retries
+        self._max_tokens = max_tokens if max_tokens is not None else settings.llm_max_tokens
+        self._reasoning_effort = (
+            reasoning_effort
+            if reasoning_effort is not None
+            else settings.llm_reasoning_effort
+        )
         self.config_id = config_id
         self.config_version = config_version
         self._client: httpx.AsyncClient | None = None
@@ -62,6 +70,8 @@ class OpenAICompatibleLLM:
             research_model=config.research_model,
             timeout_seconds=config.timeout_seconds,
             max_retries=config.max_retries,
+            max_tokens=config.max_tokens,
+            reasoning_effort=config.reasoning_effort,
             config_id=config.id,
             config_version=config.config_version,
         )
@@ -90,6 +100,12 @@ class OpenAICompatibleLLM:
         if not self._base_url:
             raise LlmSchemaFailed("未配置云端大模型地址，无法生成结构化结果")
 
+        if not request.user_initiated:
+            # 成本保护：模型调用必须来自用户显式操作，禁止任何自动触发。
+            raise LlmSchemaFailed(
+                "模型调用必须由用户显式触发（user_initiated=True），已阻止自动调用"
+            )
+
         model = self._model_for(request.model_role)
         if not model:
             raise LlmSchemaFailed("未配置模型名称，无法生成结构化结果")
@@ -100,10 +116,13 @@ class OpenAICompatibleLLM:
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": request.user_prompt},
             ],
-            "temperature": request.temperature,
-            "max_tokens": request.max_tokens,
+            "max_tokens": request.max_tokens or self._max_tokens,
             "response_format": {"type": "json_object"},
         }
+        if request.reasoning_effort:
+            # 推理模型用 reasoning_effort 控制思考深度；温度对推理模型无效，
+            # 统一不下发 temperature，避免不同厂商对推理模型的温度处理差异。
+            payload["reasoning_effort"] = request.reasoning_effort
         if request.schema_hint is not None:
             payload["response_format"]["schema"] = request.schema_hint
 
@@ -112,13 +131,33 @@ class OpenAICompatibleLLM:
         text, usage = await self._post_with_retry(payload, request_id)
         elapsed = round(time.monotonic() - started, 3)
 
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise LlmSchemaFailed(f"模型输出不是合法 JSON: {exc}") from exc
+        data = self._parse_json_object(text)
+        if data is None and request.schema_hint is not None:
+            # 结构化输出不符合预期时，最多做一次修复重试：把错误信息回传给模型。
+            logger.warning(
+                "llm.schema_repair",
+                request_id=request_id,
+                model=model,
+                reason="模型输出无法解析为 JSON 对象",
+            )
+            repair_payload = dict(payload)
+            repair_payload["messages"] = [
+                {"role": "system", "content": request.system_prompt},
+                {"role": "user", "content": request.user_prompt},
+                {
+                    "role": "user",
+                    "content": (
+                        "上一次输出不符合要求：不是合法的 JSON 对象。"
+                        "请只输出一个 JSON 对象，不要包含任何解释文字或代码块标记。"
+                    ),
+                },
+            ]
+            text, usage = await self._post_with_retry(repair_payload, request_id)
+            elapsed = round(time.monotonic() - started, 3)
+            data = self._parse_json_object(text)
 
-        if not isinstance(data, dict):
-            raise LlmSchemaFailed("模型输出不是 JSON 对象")
+        if data is None:
+            raise LlmSchemaFailed("模型输出不是合法 JSON 对象")
 
         logger.info(
             "llm.call",
@@ -136,6 +175,24 @@ class OpenAICompatibleLLM:
             completion_tokens=usage.get("completion_tokens", 0),
             raw_text=text,
         )
+
+    @staticmethod
+    def _parse_json_object(text: str) -> dict | None:
+        """解析模型输出为 JSON 对象；容忍 ```json 代码块包裹。"""
+        candidate = (text or "").strip()
+        if not candidate:
+            return None
+        if candidate.startswith("```"):
+            # 去掉 markdown 代码块围栏
+            candidate = candidate.strip("`")
+            if candidate.lower().startswith("json"):
+                candidate = candidate[4:]
+            candidate = candidate.strip()
+        try:
+            data = json.loads(candidate)
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
 
     async def _post_with_retry(self, payload: dict, request_id: str) -> tuple[str, dict]:
         client = await self._get_client()

@@ -42,7 +42,18 @@ cp -R --remove-destination "$SOURCE_DIR/deploy/searxng" "$DEPLOY_DIR/"
 cp -R --remove-destination "$SOURCE_DIR/deploy/scripts" "$DEPLOY_DIR/"
 chmod +x "$DEPLOY_DIR/scripts"/*.sh
 
-# 3. 部署或回滚
+# 3. 同步 GPT Researcher 上游源码（固定 v3.8.0）
+# 服务器无法直连 github.com git 协议，codeload 可用；失败不阻断其它组件部署。
+GPTR_VERSION="${GPTR_VERSION:-v3.8.0}"
+if [[ -f "$SOURCE_DIR/deploy/scripts/sync-gptr.sh" ]]; then
+  log "同步 gptr 上游源码: $GPTR_VERSION"
+  if ! bash "$SOURCE_DIR/deploy/scripts/sync-gptr.sh" "$GPTR_VERSION"; then
+    log "警告：gptr 源码同步失败，将跳过 gpt-researcher 镜像构建"
+    SKIP_GPTR=1
+  fi
+fi
+
+# 4. 部署或回滚
 if [[ "$ACTION" == "rollback" ]]; then
   # 回滚到指定版本：先构建该版本的镜像，再按该版本启动容器
   bash "$SOURCE_DIR/deploy/scripts/build-images.sh" "$TAG"

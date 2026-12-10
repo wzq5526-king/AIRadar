@@ -62,8 +62,12 @@ class StructuredRequest(BaseModel):
     user_prompt: str
     schema_hint: dict[str, Any] | None = None
     model_role: Literal["fast", "research"] = "fast"
-    max_tokens: int = 4000
-    temperature: float = 0.2
+    max_tokens: int = 1024
+    reasoning_effort: Literal["low", "high", "max"] | None = "low"
+    # 成本闸门：只有用户显式点击触发的请求才允许真正调用模型。
+    # 任何自动路径（同步、轮询、后台任务）都必须保持 False，
+    # 以免在无人确认时消耗模型额度。
+    user_initiated: bool = False
 
 
 class StructuredResult(BaseModel):

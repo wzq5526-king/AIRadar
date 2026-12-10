@@ -165,6 +165,8 @@ export interface ModelConfigOut {
   is_default: boolean
   timeout_seconds: number
   max_retries: number
+  max_tokens: number
+  reasoning_effort: 'low' | 'high' | 'max'
   config_version: number
   last_test_status: string
   last_tested_at: string | null
