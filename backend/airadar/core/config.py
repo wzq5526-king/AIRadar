@@ -52,6 +52,11 @@ class Settings(BaseSettings):
 
     # Provider
     searxng_base_url: str = Field(default="http://searxng:8080")
+    # 显式指定 SearXNG 引擎，避免走通到当前网络下已失效的引擎。
+    # 360search 为实测主引擎（稳定、快、中文质量好）。
+    search_engines: str = Field(default="360search")
+    # 兜底直连地址：SearXNG 无结果时改走 Bing 网页直连。
+    bing_fallback_search_url: str = Field(default="https://www.bing.com/search")
     gpt_researcher_base_url: str = Field(default="http://gpt-researcher:8000")
     trendradar_output_dir: str = Field(default="/opt/airadar/vendor/trendradar/output")
     llm_base_url: str = Field(default="")

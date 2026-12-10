@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import re
 import socket
 from datetime import UTC, datetime
 from urllib.parse import urlparse, urlunparse
@@ -21,6 +22,12 @@ from airadar.core.logging import get_logger
 from airadar.providers.contracts import FetchedDocument, FetchRequest, SearchRequest, SearchResult
 
 logger = get_logger("provider")
+
+# 兜底直连 Bing 用常规浏览器 UA；实测缺 UA 时会被重定向到空正文页。
+_BING_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
 
 _BLOCKED_HOSTNAMES = {
     "localhost",
@@ -114,9 +121,11 @@ def content_hash(text: str) -> str:
 class SearXNGSearchProvider:
     """统一通用搜索。需在 SearXNG 显式启用 JSON 输出。"""
 
-    def __init__(self, base_url: str | None = None) -> None:
+    def __init__(self, base_url: str | None = None, engines: str | None = None) -> None:
         settings = get_settings()
         self._base_url = (base_url or settings.searxng_base_url).rstrip("/")
+        # 显式指定引擎，避免走通到当前网络下已失效的引擎而拖慢整体检索。
+        self._engines = engines if engines is not None else settings.search_engines
         self._client: httpx.AsyncClient | None = None
 
     async def _get_client(self) -> httpx.AsyncClient:
@@ -131,11 +140,13 @@ class SearXNGSearchProvider:
 
     async def search(self, request: SearchRequest) -> list[SearchResult]:
         client = await self._get_client()
-        params = {
+        params: dict[str, str] = {
             "q": request.query,
             "format": "json",
             "language": request.language,
         }
+        if self._engines:
+            params["engines"] = self._engines
         try:
             response = await client.get(f"{self._base_url}/search", params=params)
         except httpx.HTTPError as exc:
@@ -216,7 +227,11 @@ class HttpFetchProvider:
             )
         except httpx.HTTPError as exc:
             return FetchedDocument(
-                url=url, canonical_url=url, fetched_at=now, status_code=502, error=f"抓取失败: {exc}"
+                url=url,
+                canonical_url=url,
+                fetched_at=now,
+                status_code=502,
+                error=f"抓取失败: {exc}",
             )
 
         if response.is_redirect:
@@ -283,14 +298,126 @@ class HttpFetchProvider:
         )
 
 
-_search_provider: SearXNGSearchProvider | None = None
+class BingFallbackSearchProvider:
+    """Bing 网页直连检索，作为 SearXNG 的兜底。
+
+    背景：本服务器网络下 SearXNG 的 bing 引擎经 curl_cffi 请求时会拿到 302
+    重定向且正文为空，解析结果恒为 0；而 Bing 直连（普通 HTTP 客户端）
+    稳定返回 200 与完整结果页。因此保留一条不依赖 SearXNG 的直连通道，
+    在主路无结果时兜底，避免检索整体失效。
+    """
+
+    _RESULT_BLOCK = re.compile(r'<li class="b_algo".*?</li>', re.DOTALL)
+    _LINK_IN_BLOCK = re.compile(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
+    _SNIPPET_IN_BLOCK = re.compile(r"<p[^>]*>(.*?)</p>", re.DOTALL)
+    _TAG_RE = re.compile(r"<[^>]+>")
+
+    def __init__(self, base_url: str | None = None) -> None:
+        settings = get_settings()
+        self._search_url = base_url or settings.bing_fallback_search_url
+        self._client: httpx.AsyncClient | None = None
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(20.0, connect=8.0),
+                follow_redirects=True,
+                headers={"User-Agent": _BING_USER_AGENT},
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def search(self, request: SearchRequest) -> list[SearchResult]:
+        client = await self._get_client()
+        params = {"q": request.query, "count": "20"}
+        try:
+            response = await client.get(self._search_url, params=params)
+        except httpx.HTTPError as exc:
+            logger.warning("search.fallback_failed", provider="bing", error=str(exc))
+            return []
+        if response.status_code != 200:
+            logger.warning(
+                "search.fallback_bad_status", provider="bing", status=response.status_code
+            )
+            return []
+
+        html = response.text
+        results: list[SearchResult] = []
+        for block in self._RESULT_BLOCK.findall(html):
+            match = self._LINK_IN_BLOCK.search(block)
+            if match is None:
+                continue
+            url = match.group(1)
+            title = self._TAG_RE.sub("", match.group(2)).strip()
+            snippet_match = self._SNIPPET_IN_BLOCK.search(block)
+            snippet = self._TAG_RE.sub("", snippet_match.group(1)).strip() if snippet_match else ""
+            results.append(
+                SearchResult(
+                    title=title or url,
+                    url=url,
+                    snippet=snippet or None,
+                    source="bing",
+                    engine="bing",
+                    provider="bing",
+                )
+            )
+            if len(results) >= request.limit:
+                break
+        return results
+
+
+class ResilientSearchProvider:
+    """检索主路 + 兜底路的组合。
+
+    - 主路：SearXNG，显式指定经实测稳定的引擎，避免走通到已失效的引擎。
+    - 兜底：主路返回空或报错时，改用 Bing 直连。
+    - 合并：按规范化 URL 去重，兜底结果排在主路之后。
+    """
+
+    def __init__(self) -> None:
+        settings = get_settings()
+        self._primary = SearXNGSearchProvider()
+        self._fallback = BingFallbackSearchProvider()
+        self._engines = [e for e in settings.search_engines.split(",") if e.strip()]
+
+    async def aclose(self) -> None:
+        await self._primary.aclose()
+        await self._fallback.aclose()
+
+    async def search(self, request: SearchRequest) -> list[SearchResult]:
+        primary_results: list[SearchResult] = []
+        try:
+            primary_results = await self._primary.search(request)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("search.primary_failed", provider="searxng", error=str(exc))
+
+        if primary_results:
+            return primary_results
+
+        logger.warning("search.primary_empty", provider="searxng", query=request.query[:80])
+        fallback_results = await self._fallback.search(request)
+        if fallback_results:
+            logger.info(
+                "search.fallback_used",
+                provider="bing",
+                count=len(fallback_results),
+                query=request.query[:80],
+            )
+        return fallback_results
+
+
+_search_provider: ResilientSearchProvider | None = None
 _fetch_provider: HttpFetchProvider | None = None
 
 
-def get_search_provider() -> SearXNGSearchProvider:
+def get_search_provider() -> ResilientSearchProvider:
     global _search_provider
     if _search_provider is None:
-        _search_provider = SearXNGSearchProvider()
+        _search_provider = ResilientSearchProvider()
     return _search_provider
 
 

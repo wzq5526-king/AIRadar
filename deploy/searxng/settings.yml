@@ -32,24 +32,29 @@ outgoing:
   enable_http2: true
 
 engines:
-  # 本服务器网络下的可用引擎（实测）：
-  #   360search —— 可用，中文结果质量好，作为主引擎
-  #   mwmbl     —— 可用，结果量大，作为补充
-  #   bing      —— 直连可达，但经 SearXNG 请求时 Bing 返回 302 且
-  #                正文为空（curl_cffi 与代理链行为差异），解析恒为 0，暂不启用
+  # 本服务器网络下的实测结论（2026-12）：
+  #   360search —— 可用且最稳（0.2s，中文质量好，每条含摘要），作为默认引擎。
+  #                GPT Researcher 的 SearXNG 检索器不传 engines 参数，会走默认集合，
+  #                因此默认集合只保留这一条，避免混入慢引擎拉高整体延迟。
+  #   yandex    —— 可用（1.0s，结果多）但中文查询会混入港台繁体结果，仅作可选补充。
+  #   bing      —— 直连可达，但经 SearXNG 的 curl_cffi 请求时返回 302 且正文为空，
+  #                解析恒为 0；AIRadar 侧已另建 Bing 直连兜底通道。
   # 以下引擎在当前网络下不可用：google（证书校验失败）、
   # duckduckgo（超时）、baidu（解析异常）、sogou/yep/qwant（崩溃或超时）。
+  # mwmbl 实测成功率仅 50%，已移除。
   - name: 360search
     shortcut: 360
     disabled: false
     timeout: 10.0
     enable_http3: false
-  - name: mwmbl
-    shortcut: mwmbl
-    disabled: false
-    timeout: 10.0
   - name: bing
     shortcut: bi
+    disabled: true
+  - name: mwmbl
+    shortcut: mwmbl
+    disabled: true
+  - name: yandex
+    shortcut: yan
     disabled: true
   - name: wikipedia
     shortcut: wiki
