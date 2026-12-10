@@ -109,6 +109,7 @@ class GPTResearcherProvider:
         logger.info(
             "research.completed",
             research_id=research_id,
+            purpose="deep_research",
             elapsed_seconds=elapsed,
             source_count=len(sources),
             report_chars=len(report),

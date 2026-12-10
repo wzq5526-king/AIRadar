@@ -68,6 +68,9 @@ class StructuredRequest(BaseModel):
     # 任何自动路径（同步、轮询、后台任务）都必须保持 False，
     # 以免在无人确认时消耗模型额度。
     user_initiated: bool = False
+    # 调用用途，仅用于日志审计。当前允许的用途只有学习卡与深度研究，
+    # 新增用途时必须在 code review 中确认不会自动触发。
+    purpose: Literal["learning_card", "deep_research", "connection_test"] | None = None
 
 
 class StructuredResult(BaseModel):

@@ -53,9 +53,7 @@ class OpenAICompatibleLLM:
         self._max_retries = settings.llm_max_retries if max_retries is None else max_retries
         self._max_tokens = max_tokens if max_tokens is not None else settings.llm_max_tokens
         self._reasoning_effort = (
-            reasoning_effort
-            if reasoning_effort is not None
-            else settings.llm_reasoning_effort
+            reasoning_effort if reasoning_effort is not None else settings.llm_reasoning_effort
         )
         self.config_id = config_id
         self.config_version = config_version
@@ -104,6 +102,14 @@ class OpenAICompatibleLLM:
             # 成本保护：模型调用必须来自用户显式操作，禁止任何自动触发。
             raise LlmSchemaFailed(
                 "模型调用必须由用户显式触发（user_initiated=True），已阻止自动调用"
+            )
+
+        if request.purpose is None:
+            # 审计保护：用途未标注的调用一律拒绝，
+            # 保证「只有学习卡与深度研究消耗模型额度」这条约束可追溯。
+            raise LlmSchemaFailed(
+                "模型调用必须标注用途（learning_card / deep_research / connection_test），"
+                "已阻止未标注的调用"
             )
 
         model = self._model_for(request.model_role)
@@ -164,6 +170,7 @@ class OpenAICompatibleLLM:
             request_id=request_id,
             model=model,
             role=request.model_role,
+            purpose=request.purpose,
             elapsed_seconds=elapsed,
             prompt_tokens=usage.get("prompt_tokens", 0),
             completion_tokens=usage.get("completion_tokens", 0),
@@ -174,6 +181,38 @@ class OpenAICompatibleLLM:
             prompt_tokens=usage.get("prompt_tokens", 0),
             completion_tokens=usage.get("completion_tokens", 0),
             raw_text=text,
+        )
+
+    async def check_connection(self, role: str) -> None:
+        """最小化连通性检查，不要求返回结构化内容。
+
+        与 generate_structured 共用同一套成本闸门与客户端，
+        保证「所有模型调用都可审计」这条约束不被绕过。
+        """
+        if not self._base_url:
+            raise LlmSchemaFailed("未配置云端大模型地址，无法测试连通性")
+
+        model = self._model_for(role)
+        if not model:
+            raise LlmSchemaFailed("未配置模型名称，无法测试连通性")
+
+        payload: dict = {
+            "model": model,
+            "messages": [{"role": "user", "content": "Reply with OK."}],
+            # 推理模型的思考 token 也计入输出预算，给足最小额度避免空响应。
+            "max_tokens": max(self._max_tokens, 256),
+            "reasoning_effort": self._reasoning_effort,
+        }
+        request_id = uuid.uuid4().hex[:12]
+        started = time.monotonic()
+        _, usage = await self._post_with_retry(payload, request_id)
+        logger.info(
+            "llm.connection_test",
+            request_id=request_id,
+            model=model,
+            role=role,
+            elapsed_seconds=round(time.monotonic() - started, 3),
+            completion_tokens=usage.get("completion_tokens", 0),
         )
 
     @staticmethod

@@ -28,6 +28,7 @@ def _request(**overrides) -> StructuredRequest:
         "system_prompt": "s",
         "user_prompt": "u",
         "user_initiated": True,
+        "purpose": "learning_card",
     }
     payload.update(overrides)
     return StructuredRequest(**payload)

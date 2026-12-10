@@ -72,6 +72,12 @@ jobs:
       - name: 单元与集成测试
         run: uv run pytest -q
 
+      # 成本约束：只有学习卡与深度研究允许消耗大模型额度。
+      # 这里做一次静态扫描，防止将来新增自动调用模型的路径。
+      - name: 模型调用白名单检查
+        run: |
+          uv run python scripts/check_model_call_policy.py
+
       - name: 空库迁移验证
         env:
           DATABASE_URL: sqlite:///${{ runner.temp }}/migrate-fresh.db

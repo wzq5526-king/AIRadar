@@ -218,10 +218,13 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
     return list(candidates.values())
 
 
-def build_card_prompt(item: Item, entities: list[str], resources: list[Resource]) -> tuple[str, str]:
-    resource_block = "\n".join(
-        f"- id={r.id} kind={r.kind} title={r.title}" for r in resources
-    ) or "（本次未找到可验证的资源）"
+def build_card_prompt(
+    item: Item, entities: list[str], resources: list[Resource]
+) -> tuple[str, str]:
+    resource_block = (
+        "\n".join(f"- id={r.id} kind={r.kind} title={r.title}" for r in resources)
+        or "（本次未找到可验证的资源）"
+    )
 
     system_prompt = (
         "你是 AIRadar 的快速入门学习规划助手。你只能基于给定资讯与已验证资源生成学习卡。"
@@ -232,7 +235,7 @@ def build_card_prompt(item: Item, entities: list[str], resources: list[Resource]
         "4) overview 说明这次发生了什么，why_it_matters 说明为什么值得关注；"
         "5) goals、prerequisites、steps、practices、recommended_questions 这五个字段的值"
         "必须是「字符串数组」，每个元素都是一段纯文本字符串，"
-        "严禁把元素写成对象（例如 {\"task\": \"...\"}）或嵌套结构；"
+        '严禁把元素写成对象（例如 {"task": "..."}）或嵌套结构；'
         "resource_ids 必须是「整数数组」；"
         "6) goals 2-4 条，prerequisites 1-4 条，steps 3-6 个学习/操作步骤，practices 1-3 条，"
         "每个实践都必须包含可完成的小任务和明确验收标准；"
@@ -290,8 +293,10 @@ async def generate_card(
     card = db.execute(
         select(LearningCard).where(LearningCard.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
-    if not regenerate and card is not None and (
-        card.status == "ready" or card.status not in {"idle", "failed"}
+    if (
+        not regenerate
+        and card is not None
+        and (card.status == "ready" or card.status not in {"idle", "failed"})
     ):
         return card, True
 
@@ -375,7 +380,9 @@ async def generate_card(
                 user_prompt=user_prompt,
                 model_role="fast",
                 schema_hint=CARD_SCHEMA_HINT,
+                # 学习卡是用户点击后才生成的，属于允许消耗模型额度的用途。
                 user_initiated=True,
+                purpose="learning_card",
             )
         )
 

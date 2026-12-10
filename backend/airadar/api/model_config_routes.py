@@ -19,8 +19,14 @@ from airadar.api.schemas import (
     ModelConfigTestRequest,
 )
 from airadar.core.config import get_settings
-from airadar.core.errors import ConflictError, ModelConfigUnavailable, ResourceNotFound
+from airadar.core.errors import (
+    ConflictError,
+    LlmSchemaFailed,
+    ModelConfigUnavailable,
+    ResourceNotFound,
+)
 from airadar.core.transport import decrypt_payload
+from airadar.providers.llm import OpenAICompatibleLLM
 from airadar.providers.model_config import model_client_pool
 from airadar.storage.models import ModelConfig, ResearchJob, User
 
@@ -54,7 +60,9 @@ def model_config_out(config: ModelConfig) -> ModelConfigOut:
 def _validate_base_url(value: str) -> str:
     parsed = urlparse(value)
     settings = get_settings()
-    allowed = parsed.scheme == "https" or (parsed.scheme == "http" and settings.allow_internal_http_llm)
+    allowed = parsed.scheme == "https" or (
+        parsed.scheme == "http" and settings.allow_internal_http_llm
+    )
     if not allowed or not parsed.hostname or parsed.username or parsed.password:
         raise ConflictError("模型地址必须是合法 HTTPS 地址；内网 HTTP 需显式启用")
     return value.rstrip("/")
@@ -94,48 +102,45 @@ def _sanitize_error(error: Exception | str, secret: str) -> str:
 
 
 async def run_connection_test(config: ModelConfig, role: str) -> dict[str, str | None]:
-    """使用最小 chat completion 请求测试指定角色，不记录请求正文。"""
-    model = config.fast_model if role == "fast" else config.research_model
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": "Reply with OK."}],
-        # 推理模型的思考 token 也会计入输出预算，给足最小额度避免空响应。
-        "max_tokens": max(config.max_tokens, 256),
-        "reasoning_effort": config.reasoning_effort,
-    }
+    """使用最小 chat completion 请求测试指定角色，不记录请求正文。
+
+    这是管理员手动触发的连通性检查，允许消耗极少量模型额度；
+    但仍走统一的成本闸门与客户端，保证所有模型调用可审计。
+    """
+    provider = OpenAICompatibleLLM.from_model_config(config)
     try:
-        async with httpx.AsyncClient(
-            base_url=config.base_url,
-            headers={"Authorization": f"Bearer {config.api_key}"},
-            timeout=httpx.Timeout(config.timeout_seconds, connect=min(10, config.timeout_seconds)),
-        ) as client:
-            response = await client.post("/v1/chat/completions", json=payload)
-        if response.status_code in (401, 403):
+        await provider.check_connection(role)
+    except LlmSchemaFailed as exc:
+        text = str(exc)
+        if "未配置" in text:
+            return {"status": "failed", "error": text[:120]}
+        if "401" in text or "403" in text:
             return {"status": "failed", "error": "鉴权失败，请检查模型配置"}
-        if response.status_code == 404:
+        if "404" in text:
             return {"status": "failed", "error": "模型或接口不存在"}
-        if response.status_code == 429:
+        if "限流" in text:
             return {"status": "failed", "error": "模型服务限流，请稍后重试"}
-        if response.status_code >= 400:
-            return {"status": "failed", "error": f"模型服务返回错误状态 {response.status_code}"}
-        body = response.json()
-        choices = body.get("choices") if isinstance(body, dict) else None
-        if not isinstance(choices, list) or not choices:
-            return {"status": "failed", "error": "模型响应结构不兼容"}
-        return {"status": "passed", "error": None}
+        return {"status": "failed", "error": _sanitize_error(text, config.api_key)}
     except httpx.TimeoutException:
         return {"status": "failed", "error": "连接模型服务超时"}
-    except (httpx.HTTPError, ValueError) as exc:
+    except httpx.HTTPError as exc:
         return {"status": "failed", "error": _sanitize_error(exc, config.api_key)}
+    finally:
+        await provider.aclose()
+    return {"status": "passed", "error": None}
 
 
 @router.get("", response_model=list[ModelConfigOut])
 def list_configs(
     db: Session = Depends(db_session), _: User = Depends(require_admin)
 ) -> list[ModelConfigOut]:
-    rows = db.execute(
-        select(ModelConfig).where(ModelConfig.deleted_at.is_(None)).order_by(ModelConfig.id)
-    ).scalars().all()
+    rows = (
+        db.execute(
+            select(ModelConfig).where(ModelConfig.deleted_at.is_(None)).order_by(ModelConfig.id)
+        )
+        .scalars()
+        .all()
+    )
     return [model_config_out(config) for config in rows]
 
 
@@ -174,7 +179,9 @@ def create_config(
     db.add(config)
     db.flush()
     has_default = db.execute(
-        select(ModelConfig).where(ModelConfig.is_default.is_(True), ModelConfig.deleted_at.is_(None))
+        select(ModelConfig).where(
+            ModelConfig.is_default.is_(True), ModelConfig.deleted_at.is_(None)
+        )
     ).scalar_one_or_none()
     if payload.is_default or (config.enabled and has_default is None):
         _set_default(db, config)
@@ -200,10 +207,14 @@ async def patch_config(
     __: None = Depends(verify_csrf),
 ) -> ModelConfigOut:
     config = _get_active(db, config_id)
-    values = payload.model_dump(exclude_unset=True, exclude={"api_key_encrypted", "replacement_default_id"})
+    values = payload.model_dump(
+        exclude_unset=True, exclude={"api_key_encrypted", "replacement_default_id"}
+    )
     if "name" in values:
         duplicate = db.execute(
-            select(ModelConfig).where(ModelConfig.name == values["name"], ModelConfig.id != config.id)
+            select(ModelConfig).where(
+                ModelConfig.name == values["name"], ModelConfig.id != config.id
+            )
         ).scalar_one_or_none()
         if duplicate:
             raise ConflictError("配置名称已存在")
@@ -220,10 +231,18 @@ async def patch_config(
     if config.is_default and values.get("enabled") is False:
         _replacement(db, config, payload.replacement_default_id)
     call_fields = {
-        "base_url", "api_key", "fast_model", "research_model", "timeout_seconds",
-        "max_retries", "max_tokens", "reasoning_effort",
+        "base_url",
+        "api_key",
+        "fast_model",
+        "research_model",
+        "timeout_seconds",
+        "max_retries",
+        "max_tokens",
+        "reasoning_effort",
     }
-    changed = any(field in values and values[field] != getattr(config, field) for field in call_fields)
+    changed = any(
+        field in values and values[field] != getattr(config, field) for field in call_fields
+    )
     for field, value in values.items():
         if field not in {"enabled", "is_default"}:
             setattr(config, field, value)
@@ -255,14 +274,18 @@ async def delete_config(
     __: None = Depends(verify_csrf),
 ) -> Response:
     config = _get_active(db, config_id)
-    running = db.execute(
-        select(ResearchJob).where(
-            ResearchJob.model_config_id == config.id,
-            ResearchJob.status.in_(
-                ["queued", "planning", "searching", "extracting", "verifying", "writing"]
-            ),
+    running = (
+        db.execute(
+            select(ResearchJob).where(
+                ResearchJob.model_config_id == config.id,
+                ResearchJob.status.in_(
+                    ["queued", "planning", "searching", "extracting", "verifying", "writing"]
+                ),
+            )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if running is not None:
         raise ConflictError("配置仍被运行中的深研任务使用，不能删除")
     if config.is_default:
