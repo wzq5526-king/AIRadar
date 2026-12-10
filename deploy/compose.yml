@@ -96,9 +96,12 @@ services:
     restart: always
     environment:
       SEARXNG_BASE_URL: http://searxng:8080/
-      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+      # 配置必须挂在命名卷之外：searxng_data 卷挂载整个 /etc/searxng，
+      # 若把 settings.yml 也放在该目录下会被卷内容覆盖，导致 SearXNG
+      # 一直使用内置默认配置（bing 引擎默认禁用、请求超时 3 秒、检索恒为空）。
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.d/airadar.yml
     volumes:
-      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./searxng/settings.yml:/etc/searxng/settings.d/airadar.yml:ro
       - searxng_data:/etc/searxng
     networks:
       - airadar
@@ -121,8 +124,11 @@ services:
     environment:
       # 上游用 provider:model 形式指定模型；deepseek provider 走
       # ChatOpenAI(openai_api_base='https://api.deepseek.com')。
+      # STRATEGIC_LLM 必须一起设置：上游默认是 openai:gpt-5.4，
+      # 规划阶段只用 strategic_llm，不设置会导致用不存在的 OpenAI 模型而失败。
       FAST_LLM: ${GPTR_FAST_LLM:-deepseek:deepseek-flash}
       SMART_LLM: ${GPTR_SMART_LLM:-deepseek:deepseek-flash}
+      STRATEGIC_LLM: ${GPTR_STRATEGIC_LLM:-deepseek:deepseek-flash}
       DEEPSEEK_API_KEY: ${LLM_API_KEY:-}
       OPENAI_API_KEY: ${LLM_API_KEY:-}
       OPENAI_BASE_URL: ${LLM_BASE_URL:-}

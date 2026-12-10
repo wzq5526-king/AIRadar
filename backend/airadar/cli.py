@@ -290,6 +290,9 @@ def cmd_export_model_env(args: argparse.Namespace) -> int:
             f"LLM_RESEARCH_MODEL={config.research_model}",
             f"GPTR_FAST_LLM={provider}:{config.fast_model}",
             f"GPTR_SMART_LLM={provider}:{config.research_model}",
+            # 上游规划阶段只用 STRATEGIC_LLM，默认值是 OpenAI 模型，
+            # 不设置会导致用不存在的 OpenAI 凭据而失败。
+            f"GPTR_STRATEGIC_LLM={provider}:{config.research_model}",
             f"GPTR_REASONING_EFFORT={config.reasoning_effort}",
             f"GPTR_MAX_TOKENS={config.max_tokens}",
         ]

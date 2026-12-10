@@ -126,20 +126,26 @@ class GPTResearcherProvider:
 
     @staticmethod
     def _assert_model_consistent(model_config: dict, report: str) -> None:
-        """确认上游确实使用了本次任务声明的模型配置。
+        """记录上游模型配置一致性。
 
-        上游不提供回执，只能通过报告内容里的模型署名做弱校验；
-        校验不通过时明确失败，不让任务在未知模型下继续计费。
+        上游 GPT Researcher 没有「任务级模型配置回执」：模型由容器环境变量
+        FAST_LLM / SMART_LLM / STRATEGIC_LLM 决定，报告正文也不带模型署名，
+        因此无法在单次请求内证明上游用了哪个模型。
+
+        AIRadar 的做法是「部署期强绑定」：部署流程把数据库里的默认模型配置
+        导出成环境变量交给 gptr 容器（见 cli export-model-env），
+        两者同源。这里只做一次留痕校验，不因缺少署名而误判失败。
         """
         expected = str(model_config.get("research_model") or "").strip()
         if not expected:
             return
         if expected.lower() in report.lower():
+            logger.info("research.model_confirmed_in_report", expected_model=expected)
             return
-        logger.warning("research.model_not_confirmed", expected_model=expected)
-        raise ModelConfigUnavailable(
-            "GPT Researcher 报告未体现本次指定的模型配置，"
-            "上游可能仍在使用旧环境变量配置；已中止以避免错误计费"
+        logger.warning(
+            "research.model_not_stated_in_report",
+            expected_model=expected,
+            note="上游不提供模型回执，模型一致性由部署期环境变量绑定保证",
         )
 
     @staticmethod

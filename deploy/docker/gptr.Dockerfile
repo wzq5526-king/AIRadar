@@ -12,11 +12,25 @@ FROM python:3.12-slim-bookworm
 ENV PIP_ROOT_USER_ACTION=ignore \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple \
+    PIP_DEFAULT_INDEX=https://mirrors.cloud.tencent.com/pypi/simple \
     HOST=0.0.0.0 \
     PORT=8000 \
     WORKERS=1
 
 WORKDIR /usr/src/app
+
+# PDF 生成依赖（md2pdf / weasyprint 需要 cairo 与 pango）。
+# 缺失时上游有 try/except 兜底，但会丢 pdf_path，因此显式安装。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libcairo2 \
+        libpango-1.0-0 \
+        libpangocairo-1.0-0 \
+        libgdk-pixbuf-2.0-0 \
+        libffi-dev \
+        shared-mime-info \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY ./requirements.txt ./requirements.txt
 COPY ./multi_agents/requirements.txt ./multi_agents/requirements.txt
@@ -38,4 +52,4 @@ WORKDIR /usr/src/app
 COPY --chown=gpt-researcher:gpt-researcher ./ ./
 
 EXPOSE 8000
-CMD uvicorn main:app --host ${HOST} --port ${PORT} --workers ${WORKERS}
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

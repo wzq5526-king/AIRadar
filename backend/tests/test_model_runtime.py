@@ -137,9 +137,12 @@ async def test_gpt_researcher_uses_rest_report_endpoint():
 
 
 @pytest.mark.asyncio
-async def test_gpt_researcher_must_confirm_dynamic_config():
-    """报告未体现指定模型时必须明确失败，不允许在未知模型下继续计费。"""
-    from airadar.core.errors import ModelConfigUnavailable
+async def test_gpt_researcher_accepts_report_without_model_signature():
+    """上游报告不带模型署名时不应误判失败。
+
+    上游没有任务级模型配置回执，模型一致性由部署期环境变量绑定保证，
+    因此报告里没有模型名时只记录告警，不中止任务。
+    """
     from airadar.providers.contracts import ResearchRequest
     from airadar.providers.research import GPTResearcherProvider
 
@@ -170,8 +173,10 @@ async def test_gpt_researcher_must_confirm_dynamic_config():
             }
         },
     )
-    with pytest.raises(ModelConfigUnavailable):
-        await provider.start(request)
+    handle = await provider.start(request)
+    status = await provider.get_status(handle)
+    assert status.status == "succeeded"
+    assert "报告" in (status.report or "")
 
 
 def test_default_config_resolution_does_not_silently_switch():

@@ -11,6 +11,9 @@ GPTR_DIR="${GPTR_DIR:-/opt/airadar/vendor/gptr}"
 LOG_DIR="${LOG_DIR:-/opt/airadar/logs}"
 GPTR_REPO="${GPTR_REPO:-assafelovic/gpt-researcher}"
 MARKER="$GPTR_DIR/.gptr-version"
+# 离线包路径：服务器到 codeload 速度很慢时，由本机下载后 scp 上传，
+# 再用「bash sync-gptr.sh <版本> <离线包>」安装，避免服务器长时间等待。
+GPTR_ARCHIVE="${2:-}"
 
 mkdir -p "$LOG_DIR" "$GPTR_DIR"
 
@@ -24,9 +27,18 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-TARBALL_URL="https://codeload.github.com/${GPTR_REPO}/tar.gz/${GPTR_VERSION}"
-log "下载 gptr 源码包: $TARBALL_URL"
-curl -fsSL --max-time 300 --retry 3 --retry-delay 5 "$TARBALL_URL" -o "$TMP_DIR/gptr.tar.gz"
+if [[ -n "$GPTR_ARCHIVE" ]]; then
+  if [[ ! -f "$GPTR_ARCHIVE" ]]; then
+    log "离线包不存在: $GPTR_ARCHIVE"
+    exit 1
+  fi
+  log "使用离线包: $GPTR_ARCHIVE"
+  cp "$GPTR_ARCHIVE" "$TMP_DIR/gptr.tar.gz"
+else
+  TARBALL_URL="https://codeload.github.com/${GPTR_REPO}/tar.gz/${GPTR_VERSION}"
+  log "下载 gptr 源码包: $TARBALL_URL"
+  curl -fsSL --max-time 900 --retry 3 --retry-delay 5 "$TARBALL_URL" -o "$TMP_DIR/gptr.tar.gz"
+fi
 
 # 解压到临时目录，源包顶层是 <repo>-<commit>/ 结构
 tar -xzf "$TMP_DIR/gptr.tar.gz" -C "$TMP_DIR"
