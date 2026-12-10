@@ -22,7 +22,11 @@ mkdir -p "$SNAPSHOT_DIR"
 log "===== 备份开始 (reason=$REASON) ====="
 
 # --- SQLite 一致性快照 ---
-if airadar_compose -f "$DEPLOY_DIR/compose.yml" ps --services --status running 2>/dev/null | grep -q airadar-api; then
+# 注意：不要写成 `ps ... | grep -q airadar-api`。grep -q 命中后会立即退出，
+# ps 收到 SIGPIPE 返回非 0，在 set -o pipefail 下会让整个条件为假，
+# 导致快照分支被静默跳过。改成先取变量再匹配。
+RUNNING_SERVICES="$(airadar_compose -f "$DEPLOY_DIR/compose.yml" ps --services --status running 2>/dev/null || true)"
+if [[ "$RUNNING_SERVICES" == *"airadar-api"* ]]; then
   log "使用运行中的 API 容器生成 SQLite 一致性快照"
   airadar_compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api python -c "
 import os, sqlite3

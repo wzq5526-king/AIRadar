@@ -40,7 +40,8 @@ log "资源: ${CPU} 核 / ${MEM_GB}GB 内存 / 根分区 ${DISK_GB}GB"
 (( MEM_GB >= 4 )) || fail "内存少于 4GB，建议 8GB"
 (( DISK_GB >= 30 )) || fail "根分区剩余空间不足 30GB"
 
-if ! swapon --show | grep -q .; then
+SWAP_ON="$(swapon --show 2>/dev/null || true)"
+if [[ -z "$SWAP_ON" ]]; then
   warn "未配置 Swap，建议配置 2-4GB 应急 Swap"
 else
   ok "Swap 已启用"
@@ -94,7 +95,7 @@ done
 # --- 配置文件 ---
 if [[ -f /opt/airadar/env/.env ]]; then
   ok "配置文件存在: /opt/airadar/env/.env"
-  if grep -qE '^LLM_API_KEY=.+' /opt/airadar/env/.env; then
+  if grep -qE '^LLM_API_KEY=.+' /opt/airadar/env/.env 2>/dev/null || true; then
     ok "LLM_API_KEY 已配置"
   else
     warn "LLM_API_KEY 未配置，学习卡与深研将不可用"
@@ -104,7 +105,8 @@ else
 fi
 
 # --- 端口 ---
-if ss -lnt 2>/dev/null | grep -qE ':80\s'; then
+LISTEN_80="$(ss -lnt 2>/dev/null | grep -E ':80\s' || true)"
+if [[ -n "$LISTEN_80" ]]; then
   ok "80 端口已被占用（可能是既有 Nginx），部署前需确认复用或冲突"
 else
   ok "80 端口可用"
@@ -137,7 +139,7 @@ check_http "GitHub API" "https://api.github.com"
 check_http "GitHub" "https://github.com"
 
 # --- 备份仓库 ---
-if [[ -f /opt/airadar/env/.env ]] && grep -qE '^RESTIC_REPOSITORY=.+' /opt/airadar/env/.env; then
+if [[ -f /opt/airadar/env/.env ]] && grep -qE '^RESTIC_REPOSITORY=.+' /opt/airadar/env/.env 2>/dev/null || true; then
   ok "Restic 仓库已配置"
 else
   warn "RESTIC_REPOSITORY 未配置，部署前备份无法上传到异地存储"

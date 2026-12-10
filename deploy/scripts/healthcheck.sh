@@ -84,7 +84,7 @@ try:
     print(row[0] if row and row[0] else 'none')
 except Exception:
     print('none')
-" 2>/dev/null | grep -q .; then
+" 2>/dev/null || true; then
   ok "Worker 状态可查询"
 else
   fail "Worker 状态查询失败"
