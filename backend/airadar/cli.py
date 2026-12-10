@@ -288,11 +288,24 @@ def cmd_export_model_env(args: argparse.Namespace) -> int:
             f"LLM_BASE_URL={base_url}",
             f"LLM_FAST_MODEL={config.fast_model}",
             f"LLM_RESEARCH_MODEL={config.research_model}",
-            f"GPTR_FAST_LLM={provider}:{config.fast_model}",
-            f"GPTR_SMART_LLM={provider}:{config.research_model}",
-            # 上游规划阶段只用 STRATEGIC_LLM，默认值是 OpenAI 模型，
-            # 不设置会导致用不存在的 OpenAI 凭据而失败。
-            f"GPTR_STRATEGIC_LLM={provider}:{config.research_model}",
+            # 上游用 provider:model 形式指定模型，且直接读取这些变量名
+            # （env_file 注入容器环境，不参与 compose 插值）。
+            # STRATEGIC_LLM 必须一起给：上游规划阶段只用 strategic_llm，
+            # 默认值是 openai:gpt-5.4，不设置会用不存在的 OpenAI 凭据而失败。
+            f"FAST_LLM={provider}:{config.fast_model}",
+            f"SMART_LLM={provider}:{config.research_model}",
+            f"STRATEGIC_LLM={provider}:{config.research_model}",
+            # 上游 deepseek provider 读取 DEEPSEEK_API_KEY；
+            # openai provider 读取 OPENAI_API_KEY。两者都写，避免切换厂商时漏配。
+            f"DEEPSEEK_API_KEY={config.api_key}",
+            f"OPENAI_API_KEY={config.api_key}",
+            f"OPENAI_BASE_URL={base_url}",
+            # 检索复用 AIRadar 自带的 SearXNG，避免额外的搜索 API 费用。
+            "RETRIEVER=searx",
+            "SEARX_URL=http://searxng:8080/",
+            # 抓取用 BeautifulSoup，不依赖浏览器内核。
+            "SCRAPER=bs",
+            "CONTEXT_FILTER=keyword",
             f"GPTR_REASONING_EFFORT={config.reasoning_effort}",
             f"GPTR_MAX_TOKENS={config.max_tokens}",
         ]
