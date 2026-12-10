@@ -191,6 +191,15 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
             if fetched.status_code != 200 or not fetched.content:
                 continue
 
+            # 抓取后才知道 canonical_url，不同原始 URL 可能规范化到同一地址，
+            # 需再查一次，否则会撞上 resources.canonical_url 的唯一约束。
+            existing = db.execute(
+                select(Resource).where(Resource.canonical_url == fetched.canonical_url)
+            ).scalar_one_or_none()
+            if existing is not None:
+                candidates.setdefault(kind, existing)
+                continue
+
             resource = Resource(
                 kind=kind,
                 title=fetched.title or result.title,
