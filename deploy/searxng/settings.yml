@@ -33,28 +33,30 @@ outgoing:
 
 engines:
   # 本服务器网络下的实测结论（2026-12）：
-  #   360search —— 可用且最稳（0.2s，中文质量好，每条含摘要），作为默认引擎。
-  #                GPT Researcher 的 SearXNG 检索器不传 engines 参数，会走默认集合，
-  #                因此默认集合只保留这一条，避免混入慢引擎拉高整体延迟。
-  #   yandex    —— 可用（1.0s，结果多）但中文查询会混入港台繁体结果，仅作可选补充。
+  #   360search —— 可用且快（0.2s，中文质量好，每条含摘要）。
+  #                但高频访问后 www.so.com 会跳验证码，属于「能用但会风控」。
+  #   yandex    —— 可用（1.0s，结果多），中文查询会混入港台繁体结果。
   #   bing      —— 直连可达，但经 SearXNG 的 curl_cffi 请求时返回 302 且正文为空，
-  #                解析恒为 0；AIRadar 侧已另建 Bing 直连兜底通道。
+  #                解析恒为 0。已改为由 AIRadar 侧的 Bing 直连通道承担。
   # 以下引擎在当前网络下不可用：google（证书校验失败）、
   # duckduckgo（超时）、baidu（解析异常）、sogou/yep/qwant（崩溃或超时）。
   # mwmbl 实测成功率仅 50%，已移除。
+  #
+  # SearXNG 现在是备路（主路为 Bing 直连），因此保留两个可用引擎互为备份。
   - name: 360search
     shortcut: 360
     disabled: false
     timeout: 10.0
     enable_http3: false
+  - name: yandex
+    shortcut: yan
+    disabled: false
+    timeout: 10.0
   - name: bing
     shortcut: bi
     disabled: true
   - name: mwmbl
     shortcut: mwmbl
-    disabled: true
-  - name: yandex
-    shortcut: yan
     disabled: true
   - name: wikipedia
     shortcut: wiki

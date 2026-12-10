@@ -125,6 +125,12 @@ services:
       # 注意：environment 块的 ${VAR} 插值只读取进程环境变量与 .env，
       # 不读取 env_file 里的值。因此模型名与密钥统一由 gptr.env 提供，
       # 这里只放静态项，避免出现「env_file 有值但插值为空」的问题。
+      #
+      # 检索复用 AIRadar 的内部检索端点，与本系统共用同一套检索实现
+      # （Bing 直连主路 + SearXNG 备路），避免两处维护、行为不一致。
+      # 上游 custom 检索器契约：GET 端点?query=... → list[{url, raw_content}]
+      RETRIEVER: custom
+      RETRIEVER_ENDPOINT: http://airadar-api:8000/internal/search
       LOGGING_LEVEL: INFO
       PORT: 8000
     volumes:

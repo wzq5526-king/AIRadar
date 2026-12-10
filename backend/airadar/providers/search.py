@@ -298,13 +298,15 @@ class HttpFetchProvider:
         )
 
 
-class BingFallbackSearchProvider:
-    """Bing 网页直连检索，作为 SearXNG 的兜底。
+class BingDirectSearchProvider:
+    """Bing 网页直连检索。
 
-    背景：本服务器网络下 SearXNG 的 bing 引擎经 curl_cffi 请求时会拿到 302
-    重定向且正文为空，解析结果恒为 0；而 Bing 直连（普通 HTTP 客户端）
-    稳定返回 200 与完整结果页。因此保留一条不依赖 SearXNG 的直连通道，
-    在主路无结果时兜底，避免检索整体失效。
+    实测（服务器网络，2026-12）：8/8 成功、平均 0.40s、每次 10 条、无验证码，
+    是当前最稳的检索通道，作主路使用。
+
+    为什么不走 SearXNG 的 bing 引擎：SearXNG 的 curl_cffi 请求会拿到 302
+    重定向且正文为空，解析结果恒为 0；而普通 HTTP 客户端直连 Bing 稳定
+    返回 200 与完整结果页。因此这里维护一条不依赖 SearXNG 的直连通道。
     """
 
     _RESULT_BLOCK = re.compile(r'<li class="b_algo".*?</li>', re.DOTALL)
@@ -314,7 +316,7 @@ class BingFallbackSearchProvider:
 
     def __init__(self, base_url: str | None = None) -> None:
         settings = get_settings()
-        self._search_url = base_url or settings.bing_fallback_search_url
+        self._search_url = base_url or settings.bing_search_url
         self._client: httpx.AsyncClient | None = None
 
     async def _get_client(self) -> httpx.AsyncClient:
@@ -371,43 +373,47 @@ class BingFallbackSearchProvider:
 
 
 class ResilientSearchProvider:
-    """检索主路 + 兜底路的组合。
+    """检索主路 + 备路的组合。
 
-    - 主路：SearXNG，显式指定经实测稳定的引擎，避免走通到已失效的引擎。
-    - 兜底：主路返回空或报错时，改用 Bing 直连。
-    - 合并：按规范化 URL 去重，兜底结果排在主路之后。
+    选型依据（服务器网络实测，2026-12）：
+    - Bing 网页直连：8/8 成功、平均 0.40s、每次 10 条、无验证码，最稳，作主路。
+    - SearXNG：引擎层经 curl_cffi 请求 Bing 会拿到 302 且正文为空；
+      360 搜索在高频访问下会跳验证码，mwmbl 成功率仅 50%。
+      保留作备路，在主路异常时接管。
+
+    主路：Bing 直连；备路：SearXNG。
     """
 
     def __init__(self) -> None:
         settings = get_settings()
-        self._primary = SearXNGSearchProvider()
-        self._fallback = BingFallbackSearchProvider()
+        self._primary = BingDirectSearchProvider()
+        self._secondary = SearXNGSearchProvider()
         self._engines = [e for e in settings.search_engines.split(",") if e.strip()]
 
     async def aclose(self) -> None:
         await self._primary.aclose()
-        await self._fallback.aclose()
+        await self._secondary.aclose()
 
     async def search(self, request: SearchRequest) -> list[SearchResult]:
         primary_results: list[SearchResult] = []
         try:
             primary_results = await self._primary.search(request)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("search.primary_failed", provider="searxng", error=str(exc))
+            logger.warning("search.primary_failed", provider="bing", error=str(exc))
 
         if primary_results:
             return primary_results
 
-        logger.warning("search.primary_empty", provider="searxng", query=request.query[:80])
-        fallback_results = await self._fallback.search(request)
-        if fallback_results:
+        logger.warning("search.primary_empty", provider="bing", query=request.query[:80])
+        secondary_results = await self._secondary.search(request)
+        if secondary_results:
             logger.info(
-                "search.fallback_used",
-                provider="bing",
-                count=len(fallback_results),
+                "search.secondary_used",
+                provider="searxng",
+                count=len(secondary_results),
                 query=request.query[:80],
             )
-        return fallback_results
+        return secondary_results
 
 
 _search_provider: ResilientSearchProvider | None = None

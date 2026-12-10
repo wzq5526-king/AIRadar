@@ -14,6 +14,7 @@ from airadar.api import (
     admin_tracking_routes,
     auth_routes,
     feed_routes,
+    internal_search_routes,
     learning_routes,
     model_config_routes,
     research_routes,
@@ -76,7 +77,11 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         return JSONResponse(
             status_code=422,
-            content={"code": "VALIDATION_ERROR", "message": "请求参数不合法", "detail": exc.errors()},
+            content={
+                "code": "VALIDATION_ERROR",
+                "message": "请求参数不合法",
+                "detail": exc.errors(),
+            },
         )
 
     @app.get("/api/health", tags=["ops"])
@@ -104,6 +109,8 @@ def create_app() -> FastAPI:
     app.include_router(tracking_routes.discovery_router, prefix=prefix)
     app.include_router(learning_routes.router, prefix=prefix)
     app.include_router(research_routes.router, prefix=prefix)
+    # 内部检索端点不带业务前缀：上游深研引擎按固定路径调用。
+    app.include_router(internal_search_routes.router)
     return app
 
 

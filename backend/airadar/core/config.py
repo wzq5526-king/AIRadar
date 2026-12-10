@@ -52,11 +52,15 @@ class Settings(BaseSettings):
 
     # Provider
     searxng_base_url: str = Field(default="http://searxng:8080")
-    # 显式指定 SearXNG 引擎，避免走通到当前网络下已失效的引擎。
-    # 360search 为实测主引擎（稳定、快、中文质量好）。
-    search_engines: str = Field(default="360search")
-    # 兜底直连地址：SearXNG 无结果时改走 Bing 网页直连。
-    bing_fallback_search_url: str = Field(default="https://www.bing.com/search")
+    # 备路（SearXNG）使用的引擎列表。主路是 Bing 直连；
+    # SearXNG 里 360search 快但会风控，yandex 稳定但中文噪声略大。
+    search_engines: str = Field(default="360search,yandex")
+    # 主检索通道：Bing 网页直连（实测最稳）；SearXNG 作为备路。
+    bing_search_url: str = Field(default="https://www.bing.com/search")
+    # 内部检索端点的共享令牌，供上游深研引擎调用；未配置时端点直接拒绝服务。
+    internal_search_token: str = Field(default="")
+    # 上游深研引擎访问内部检索端点的地址（容器内网）。
+    internal_search_endpoint: str = Field(default="http://airadar-api:8000/internal/search")
     gpt_researcher_base_url: str = Field(default="http://gpt-researcher:8000")
     trendradar_output_dir: str = Field(default="/opt/airadar/vendor/trendradar/output")
     llm_base_url: str = Field(default="")

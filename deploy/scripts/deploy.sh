@@ -43,6 +43,33 @@ fi
 
 export AIRADAR_IMAGE_TAG="$TAG"
 
+# 内部检索端点的共享令牌：API 与上游深研引擎共用，必须稳定且不入 Git。
+# 已存在则复用，避免每次部署都让上游鉴权失效。
+INTERNAL_TOKEN_FILE="$ENV_DIR/internal-search-token"
+if [[ ! -s "$INTERNAL_TOKEN_FILE" ]]; then
+  mkdir -p "$ENV_DIR"
+  # 32 字节随机，十六进制编码
+  (head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n') > "$INTERNAL_TOKEN_FILE"
+  chmod 600 "$INTERNAL_TOKEN_FILE"
+  log "已生成内部检索端点令牌"
+fi
+INTERNAL_SEARCH_TOKEN="$(cat "$INTERNAL_TOKEN_FILE")"
+export INTERNAL_SEARCH_TOKEN
+
+# 令牌需要同时出现在 compose 项目 .env 与运行配置 env/.env：
+# 前者供 compose 插值使用，后者通过 env_file 注入 api 容器。
+# 两处都做「去掉旧值再追加」，保证幂等且不会残留过期值。
+upsert_env_var() {
+  local file="$1" key="$2" value="$3"
+  [[ -f "$file" ]] || touch "$file"
+  grep -v "^${key}=" "$file" > "$file.tmp" || true
+  printf '%s=%s\n' "$key" "$value" >> "$file.tmp"
+  mv "$file.tmp" "$file"
+}
+
+upsert_env_var "$DEPLOY_DIR/.env" "INTERNAL_SEARCH_TOKEN" "$INTERNAL_SEARCH_TOKEN"
+upsert_env_var "$ENV_DIR/.env" "INTERNAL_SEARCH_TOKEN" "$INTERNAL_SEARCH_TOKEN"
+
 # 提前把镜像版本写入 compose 使用的 .env：
 # compose 会优先使用进程环境变量，但部署账号经 sudo 调用时环境会被清空，
 # 提前写入可以保证后续 stop/run/up 全部指向目标版本。

@@ -57,9 +57,7 @@ def cmd_create_user(args: argparse.Namespace) -> int:
         return 1
 
     with session_scope() as db:
-        exists = db.execute(
-            select(User).where(User.username == args.username)
-        ).scalar_one_or_none()
+        exists = db.execute(select(User).where(User.username == args.username)).scalar_one_or_none()
         if exists is not None:
             print(f"用户名已存在: {args.username}", file=sys.stderr)
             return 1
@@ -267,15 +265,21 @@ def cmd_export_model_env(args: argparse.Namespace) -> int:
 
     from sqlalchemy import select
 
+    from airadar.core.config import get_settings
     from airadar.storage.models import ModelConfig
 
+    settings = get_settings()
     output = Path(args.output)
     with session_scope() as db:
-        config = db.execute(
-            select(ModelConfig).where(
-                ModelConfig.is_default.is_(True), ModelConfig.deleted_at.is_(None)
+        config = (
+            db.execute(
+                select(ModelConfig).where(
+                    ModelConfig.is_default.is_(True), ModelConfig.deleted_at.is_(None)
+                )
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
         if config is None or not config.enabled:
             print("没有可用的默认模型配置，跳过导出")
             return 1
@@ -300,9 +304,13 @@ def cmd_export_model_env(args: argparse.Namespace) -> int:
             f"DEEPSEEK_API_KEY={config.api_key}",
             f"OPENAI_API_KEY={config.api_key}",
             f"OPENAI_BASE_URL={base_url}",
-            # 检索复用 AIRadar 自带的 SearXNG，避免额外的搜索 API 费用。
-            "RETRIEVER=searx",
-            "SEARX_URL=http://searxng:8080/",
+            # 检索复用 AIRadar 的内部检索端点，与本系统共用同一套检索实现。
+            # 上游 custom 检索器的契约：GET 端点?query=... → list[{url, raw_content}]
+            # RETRIEVER_ARG_* 会被上游作为查询参数附加到请求上，
+            # 因此这里用 token 作为参数名，与端点校验保持一致。
+            "RETRIEVER=custom",
+            f"RETRIEVER_ENDPOINT={settings.internal_search_endpoint}",
+            f"RETRIEVER_ARG_token={settings.internal_search_token}",
             # 抓取用 BeautifulSoup，不依赖浏览器内核。
             "SCRAPER=bs",
             "CONTEXT_FILTER=keyword",
@@ -394,9 +402,7 @@ def main() -> int:
     p_rotate = sub.add_parser("rotate-transport-key", help="轮换 SealedBox X25519 密钥对")
     p_rotate.set_defaults(func=cmd_rotate_transport_key)
 
-    p_export_env = sub.add_parser(
-        "export-model-env", help="把默认模型配置导出为环境变量文件"
-    )
+    p_export_env = sub.add_parser("export-model-env", help="把默认模型配置导出为环境变量文件")
     p_export_env.add_argument("--output", required=True, help="目标文件路径")
     p_export_env.set_defaults(func=cmd_export_model_env)
 

@@ -37,9 +37,15 @@ chmod +x "$SOURCE_DIR/deploy/scripts"/*.sh
 
 # 2. 刷新服务器上的编排文件与脚本
 # deploy/.env（镜像版本与仓库前缀）属于服务器本地配置，不在仓库中覆盖。
-cp -R --remove-destination "$SOURCE_DIR/deploy/compose.yml" "$DEPLOY_DIR/compose.yml"
-cp -R --remove-destination "$SOURCE_DIR/deploy/searxng" "$DEPLOY_DIR/"
-cp -R --remove-destination "$SOURCE_DIR/deploy/scripts" "$DEPLOY_DIR/"
+#
+# 注意：这里必须用「覆盖内容」而不是「替换文件」。
+# cp --remove-destination 会删除目标再新建，inode 随之改变；
+# 而容器里的 bind mount 仍绑定旧 inode，容器读到的将是旧内容
+# （曾导致 SearXNG 配置更新后不生效）。改用 cp -f 原地覆盖。
+cp -f "$SOURCE_DIR/deploy/compose.yml" "$DEPLOY_DIR/compose.yml"
+cp -f "$SOURCE_DIR/deploy/searxng/settings.yml" "$DEPLOY_DIR/searxng/settings.yml"
+cp -f "$SOURCE_DIR/deploy/scripts"/*.sh "$DEPLOY_DIR/scripts/"
+cp -f "$SOURCE_DIR/deploy/docker"/* "$DEPLOY_DIR/docker/" 2>/dev/null || true
 chmod +x "$DEPLOY_DIR/scripts"/*.sh
 
 # 3. 同步 GPT Researcher 上游源码（固定 v3.8.0）

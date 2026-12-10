@@ -6,7 +6,7 @@ import httpx
 
 from airadar.providers.contracts import SearchRequest, SearchResult
 from airadar.providers.search import (
-    BingFallbackSearchProvider,
+    BingDirectSearchProvider,
     ResilientSearchProvider,
     SearXNGSearchProvider,
 )
@@ -37,7 +37,7 @@ async def test_searxng_sends_configured_engines(monkeypatch):
 
 
 async def test_resilient_falls_back_when_primary_empty(monkeypatch):
-    """主路返回空时必须切到兜底直连。"""
+    """主路返回空时必须切到备路。"""
     used: dict = {}
 
     class Primary:
@@ -48,12 +48,12 @@ async def test_resilient_falls_back_when_primary_empty(monkeypatch):
         async def aclose(self):
             return None
 
-    class Fallback:
+    class Secondary:
         async def search(self, request):
-            used["fallback"] = True
+            used["secondary"] = True
             return [
                 SearchResult(
-                    title="兜底结果",
+                    title="备路结果",
                     url="https://example.com/a",
                     provider="stub",
                 )
@@ -64,18 +64,18 @@ async def test_resilient_falls_back_when_primary_empty(monkeypatch):
 
     provider = ResilientSearchProvider()
     provider._primary = Primary()
-    provider._fallback = Fallback()
+    provider._secondary = Secondary()
 
     results = await provider.search(SearchRequest(query="RSS", limit=5))
     assert used.get("primary") is True
-    assert used.get("fallback") is True
+    assert used.get("secondary") is True
     assert len(results) == 1
-    assert results[0].title == "兜底结果"
+    assert results[0].title == "备路结果"
 
 
 async def test_resilient_does_not_fallback_when_primary_has_results():
-    """主路有结果时不应额外调用兜底，避免无谓的外部请求。"""
-    calls: dict = {"fallback": 0}
+    """主路有结果时不应额外调用备路，避免无谓的外部请求。"""
+    calls: dict = {"secondary": 0}
 
     class Primary:
         async def search(self, request):
@@ -90,9 +90,9 @@ async def test_resilient_does_not_fallback_when_primary_has_results():
         async def aclose(self):
             return None
 
-    class Fallback:
+    class Secondary:
         async def search(self, request):
-            calls["fallback"] += 1
+            calls["secondary"] += 1
             return []
 
         async def aclose(self):
@@ -100,10 +100,10 @@ async def test_resilient_does_not_fallback_when_primary_has_results():
 
     provider = ResilientSearchProvider()
     provider._primary = Primary()
-    provider._fallback = Fallback()
+    provider._secondary = Secondary()
 
     results = await provider.search(SearchRequest(query="RSS", limit=5))
-    assert calls["fallback"] == 0
+    assert calls["secondary"] == 0
     assert results[0].title == "主路结果"
 
 
@@ -117,7 +117,7 @@ async def test_resilient_survives_primary_exception():
         async def aclose(self):
             return None
 
-    class Fallback:
+    class Secondary:
         async def search(self, request):
             return [
                 SearchResult(
@@ -132,7 +132,7 @@ async def test_resilient_survives_primary_exception():
 
     provider = ResilientSearchProvider()
     provider._primary = Primary()
-    provider._fallback = Fallback()
+    provider._secondary = Secondary()
 
     results = await provider.search(SearchRequest(query="RSS", limit=5))
     assert results[0].title == "降级成功"
@@ -161,7 +161,7 @@ async def test_bing_fallback_parses_result_blocks(monkeypatch):
         async def get(self, url, params=None):
             return Response()
 
-    provider = BingFallbackSearchProvider("https://www.bing.com/search")
+    provider = BingDirectSearchProvider("https://www.bing.com/search")
     provider._client = Client()
     results = await provider.search(SearchRequest(query="RSS", limit=5))
 
@@ -187,7 +187,7 @@ async def test_bing_fallback_respects_limit():
         async def get(self, url, params=None):
             return Response()
 
-    provider = BingFallbackSearchProvider("https://www.bing.com/search")
+    provider = BingDirectSearchProvider("https://www.bing.com/search")
     provider._client = Client()
     results = await provider.search(SearchRequest(query="RSS", limit=3))
     assert len(results) == 3
@@ -200,7 +200,7 @@ async def test_bing_fallback_handles_http_error():
         async def get(self, url, params=None):
             raise httpx.HTTPError("连接失败")
 
-    provider = BingFallbackSearchProvider("https://www.bing.com/search")
+    provider = BingDirectSearchProvider("https://www.bing.com/search")
     provider._client = Client()
     results = await provider.search(SearchRequest(query="RSS", limit=5))
     assert results == []
