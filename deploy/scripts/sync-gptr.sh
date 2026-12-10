@@ -14,6 +14,12 @@ MARKER="$GPTR_DIR/.gptr-version"
 # 离线包路径：服务器到 codeload 速度很慢时，由本机下载后 scp 上传，
 # 再用「bash sync-gptr.sh <版本> <离线包>」安装，避免服务器长时间等待。
 GPTR_ARCHIVE="${2:-}"
+# 约定位置：服务器上预置的离线包。存在时优先使用，
+# 避免服务器到 codeload 的慢速链路（实测 15MB 需要 5 分钟以上）。
+PRELOADED_ARCHIVE="${GPTR_ARCHIVE:-${GPTR_DIR%/gptr}/gptr-v3.8.0.tar.gz}"
+if [[ -z "$GPTR_ARCHIVE" && -f "$PRELOADED_ARCHIVE" ]]; then
+  GPTR_ARCHIVE="$PRELOADED_ARCHIVE"
+fi
 
 mkdir -p "$LOG_DIR" "$GPTR_DIR"
 
