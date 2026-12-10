@@ -37,17 +37,10 @@ print(target)
 " >/dev/null 2>&1 || true
 
   # 从容器复制出快照
+  # 用单行 python -c：多行代码经 sudo + compose exec 传参时容易被截断。
+  SNAP_PY='import os,sqlite3;db=os.environ.get("DATABASE_URL","").replace("sqlite:///","");s=sqlite3.connect(db);d=sqlite3.connect("/tmp/airadar-snapshot.db");s.backup(d);d.close();s.close()'
   if airadar_compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api \
-      python -c "
-import os, sqlite3, sys
-db = os.environ.get('DATABASE_URL', '').replace('sqlite:///', '')
-target = '/tmp/airadar-snapshot.db'
-source = sqlite3.connect(db)
-dest = sqlite3.connect(target)
-source.backup(dest)
-dest.close()
-source.close()
-" 2>/dev/null; then
+      python -c "$SNAP_PY" 2>/dev/null; then
     airadar_compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api cat /tmp/airadar-snapshot.db \
       > "$SNAPSHOT_DIR/airadar.db" 2>/dev/null || true
     airadar_compose -f "$DEPLOY_DIR/compose.yml" exec -T airadar-api rm -f /tmp/airadar-snapshot.db || true
