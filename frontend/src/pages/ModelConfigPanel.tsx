@@ -20,15 +20,15 @@ interface FormState {
 type ReasoningEffort = 'low' | 'high' | 'max'
 
 const REASONING_EFFORT_OPTIONS: { value: ReasoningEffort; label: string; hint: string }[] = [
-  { value: 'low', label: 'low（省）', hint: '思考预算最小，输出最快、成本最低，适合学习卡等结构化抽取' },
-  { value: 'high', label: 'high（均衡）', hint: '适度思考，兼顾质量与成本' },
-  { value: 'max', label: 'max（深）', hint: '思考最充分，最慢最贵，适合少量高质量深研' },
+  { value: 'low', label: 'low（最省）', hint: '思考预算最小。注意：部分厂商的推理模型在 low 下并不会减少思考量，可能仍会占满 max_tokens' },
+  { value: 'high', label: 'high（推荐）', hint: '适度思考，兼顾质量与成本。实测在 DeepSeek 上稳定产出结构化结果' },
+  { value: 'max', label: 'max（最充分）', hint: '思考最充分，最慢最贵，适合少量高质量深研' },
 ]
 
 const EMPTY: FormState = {
   name: '', base_url: '', api_key: '', fast_model: '', research_model: '', enabled: true,
   is_default: false, timeout_seconds: 60, max_retries: 2,
-  max_tokens: 1024, reasoning_effort: 'low',
+  max_tokens: 4096, reasoning_effort: 'high',
 }
 
 export default function ModelConfigPanel() {
@@ -175,7 +175,7 @@ export default function ModelConfigPanel() {
             </select>
           </label>
         </div>
-        <p className="page-desc">{REASONING_EFFORT_OPTIONS.find((option) => option.value === form.reasoning_effort)?.hint}推理模型的思考 token 计入 max_tokens，建议不低于 1024。</p>
+        <p className="page-desc">{REASONING_EFFORT_OPTIONS.find((option) => option.value === form.reasoning_effort)?.hint}推理模型的思考 token 也计入 max_tokens，建议不低于 4096，否则正文可能被思考占满而为空。</p>
         <div className="item-actions"><button className="primary" disabled={busy === 'save' || !form.name || !form.base_url || !form.fast_model || !form.research_model || (!editingId && !form.api_key)} onClick={() => void submit()}>{busy === 'save' ? '加密并保存中…' : '保存配置'}</button>{editingId && <button onClick={reset}>取消编辑</button>}</div>
       </div>
 

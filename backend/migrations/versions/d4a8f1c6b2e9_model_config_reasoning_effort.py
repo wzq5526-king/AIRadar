@@ -49,6 +49,18 @@ def upgrade() -> None:
             ),
         )
 
+    # 修正首版默认值：推理模型的思考 token 也计入 max_tokens，
+    # 1024 会被推理占满导致正文为空；low 在 DeepSeek 上也没有减少推理开销。
+    # 只调整仍然使用初始默认值的行，不覆盖管理员的显式设置。
+    op.execute(
+        "UPDATE model_configs SET max_tokens = 4096 "
+        "WHERE max_tokens = 1024 AND reasoning_effort = 'low'"
+    )
+    op.execute(
+        "UPDATE model_configs SET reasoning_effort = 'high' "
+        "WHERE reasoning_effort = 'low' AND max_tokens = 1024"
+    )
+
 
 def downgrade() -> None:
     """不执行破坏性回滚：保留列，避免历史任务引用的配置字段丢失。"""

@@ -60,8 +60,8 @@ class Settings(BaseSettings):
     llm_research_model: str = Field(default="")
     llm_timeout_seconds: float = Field(default=60.0)
     llm_max_retries: int = Field(default=2)
-    llm_max_tokens: int = Field(default=1024)
-    llm_reasoning_effort: str = Field(default="low")
+    llm_max_tokens: int = Field(default=4096)
+    llm_reasoning_effort: str = Field(default="high")
 
     # 单任务安全预算
     budget_max_pages: int = Field(default=20)

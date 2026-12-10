@@ -48,8 +48,8 @@ class ModelConfigCreate(BaseModel):
     is_default: bool = False
     timeout_seconds: float = Field(default=60.0, ge=5, le=300)
     max_retries: int = Field(default=2, ge=0, le=5)
-    max_tokens: int = Field(default=1024, ge=256, le=200_000)
-    reasoning_effort: str = Field(default="low", pattern="^(low|high|max)$")
+    max_tokens: int = Field(default=4096, ge=256, le=200_000)
+    reasoning_effort: str = Field(default="high", pattern="^(low|high|max)$")
 
 
 class ModelConfigPatch(BaseModel):

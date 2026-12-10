@@ -18,8 +18,8 @@ def _provider() -> OpenAICompatibleLLM:
         api_key="sk-test",
         fast_model="fast-v1",
         research_model="research-v1",
-        max_tokens=1024,
-        reasoning_effort="low",
+        max_tokens=4096,
+        reasoning_effort="high",
     )
 
 
@@ -66,7 +66,7 @@ async def test_reasoning_effort_and_max_tokens_are_sent(monkeypatch):
     await provider.generate_structured(_request(reasoning_effort="high"))
 
     assert captured["reasoning_effort"] == "high"
-    assert captured["max_tokens"] == 1024
+    assert captured["max_tokens"] == 4096
     assert "temperature" not in captured
 
 
