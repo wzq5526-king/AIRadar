@@ -31,6 +31,10 @@ from airadar.providers.search_cn import BaiduSearchProvider, ZhipuSearchProvider
 
 logger = get_logger("provider")
 
+# 补充通道（按次计费的国内搜索 API）在合并结果中预留的条数。
+# 太少则补充内容露不出来，太多则浪费付费额度。
+_EXTRA_SLOTS = 3
+
 # 兜底直连 Bing 用常规浏览器 UA；实测缺 UA 时会被重定向到空正文页。
 _BING_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -406,25 +410,50 @@ def _merge_results(
     primary: list[SearchResult],
     extras: list[SearchResult],
     limit: int,
+    extra_slots: int,
 ) -> list[SearchResult]:
-    """合并多通道结果，按规范化 URL 去重，主路优先。
+    """合并多通道结果，按规范化 URL 去重。
 
-    同一个页面可能同时被多个通道收录（标题写法可能不同），
+    同一页面可能被多个通道收录（标题写法可能不同），
     这里以规范化 URL 为准保留首条，优先用主路的结果。
+
+    extra_slots 是预留给补充通道（如百度、智谱）的结果条数。
+    补充通道可能按次计费，不能让主路把名额占满导致补充结果全被截掉——
+    那等于白花额度。因此补充结果先占住自己的槽位，
+    主路结果按相关度补足剩余位置，整体排序质量不受影响。
     """
-    merged: list[SearchResult] = []
+    primary_rows = [row for row in primary if row.url]
+    extra_rows = [row for row in extras if row.url]
+
     seen: set[str] = set()
-    for row in list(primary) + list(extras):
-        if not row.url:
-            continue
-        key = canonicalize_url(row.url)
-        if key in seen:
-            continue
-        seen.add(key)
-        merged.append(row)
-        if len(merged) >= limit:
-            break
-    return merged
+
+    def _take(rows: list[SearchResult], quota: int) -> list[SearchResult]:
+        picked: list[SearchResult] = []
+        for row in rows:
+            if len(picked) >= quota:
+                break
+            key = canonicalize_url(row.url)
+            if key in seen:
+                continue
+            seen.add(key)
+            picked.append(row)
+        return picked
+
+    # 主路先按相关度取满自己的位置，重复项以主路版本为准。
+    # 补充通道用剩余名额，不够就把主路的让出相应条数，
+    # 保证按次计费的补充结果不会被完全挤掉（否则等于白花额度）。
+    extra_quota = min(extra_slots, len(extra_rows), limit)
+    primary_quota = limit - extra_quota
+    primary_picked = _take(primary_rows, primary_quota)
+    extra_picked = _take(extra_rows, extra_quota)
+
+    # 主路结果不足时，把名额让给补充通道
+    if len(primary_picked) < primary_quota:
+        extra_picked += _take(
+            extra_rows[len(extra_picked) :], primary_quota - len(primary_picked)
+        )
+
+    return primary_picked + extra_picked
 
 
 class ResilientSearchProvider:
@@ -476,7 +505,12 @@ class ResilientSearchProvider:
         extra_results = await self._search_extras(request)
 
         if primary_results or extra_results:
-            return _merge_results(primary_results, extra_results, request.limit)
+            # 补充通道按次计费，给它们预留固定槽位，
+            # 避免主路把名额占满导致补充结果被截掉（白花额度）。
+            extra_slots = min(len(extra_results), _EXTRA_SLOTS)
+            return _merge_results(
+                primary_results, extra_results, request.limit, extra_slots
+            )
 
         logger.warning("search.primary_empty", provider="bing", query=request.query[:80])
         secondary_results = await self._secondary.search(request)
@@ -490,10 +524,15 @@ class ResilientSearchProvider:
         return secondary_results
 
     async def _search_extras(self, request: SearchRequest) -> list[SearchResult]:
-        """并行查询国内搜索通道。单个通道失败不影响其它通道。"""
+        """并行查询国内搜索通道。单个通道失败不影响其它通道。
+
+        只向补充通道请求预留槽位那么多条：按次计费的通道多取没有意义，
+        反而更快耗尽当日免费额度。
+        """
         if not self._extras:
             return []
-        tasks = [extra.search(request) for extra in self._extras]
+        extra_request = request.model_copy(update={"limit": _EXTRA_SLOTS})
+        tasks = [extra.search(extra_request) for extra in self._extras]
         responses = await asyncio.gather(*tasks, return_exceptions=True)
         collected: list[SearchResult] = []
         for extra, response in zip(self._extras, responses, strict=True):

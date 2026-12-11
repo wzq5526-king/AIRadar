@@ -253,7 +253,7 @@ def test_merge_dedupes_by_canonical_url():
         ),
     ]
 
-    merged = _merge_results(primary, extras, limit=10)
+    merged = _merge_results(primary, extras, limit=10, extra_slots=3)
     assert len(merged) == 2
     # 主路结果保留在前面
     assert merged[0].title == "主路标题"
@@ -268,7 +268,7 @@ def test_merge_respects_limit():
         SearchResult(title=f"t{i}", url=f"https://example.com/{i}", provider="bing")
         for i in range(10)
     ]
-    assert len(_merge_results(rows, [], limit=3)) == 3
+    assert len(_merge_results(rows, [], limit=3, extra_slots=0)) == 3
 
 
 async def test_provider_skips_unconfigured_extras(monkeypatch):
@@ -281,3 +281,73 @@ async def test_provider_skips_unconfigured_extras(monkeypatch):
 
     provider = ResilientSearchProvider()
     assert provider._extras == []
+
+
+def test_extra_channel_results_are_not_squeezed_out():
+    """补充通道的结果不能被主路挤掉。
+
+    付费通道按次计费，若主路占满名额，补充结果全被截掉等于白花额度。
+    """
+    from airadar.providers.contracts import SearchResult
+
+    primary = [
+        SearchResult(
+            title=f"主路{i}", url=f"https://example.com/p{i}", provider="bing"
+        )
+        for i in range(10)
+    ]
+    extras = [
+        SearchResult(
+            title=f"补充{i}", url=f"https://baidu.com/x{i}", provider="baidu"
+        )
+        for i in range(3)
+    ]
+
+    merged = _merge_results(primary, extras, limit=8, extra_slots=3)
+
+    baidu_rows = [r for r in merged if r.provider == "baidu"]
+    assert len(baidu_rows) == 3, "补充通道结果被主路挤掉了"
+    assert len(merged) == 8
+    # 主路仍占多数
+    assert len([r for r in merged if r.provider == "bing"]) == 5
+
+
+def test_extra_slots_limited_by_available_extras():
+    """补充通道实际返回的条数少于预留时，不留空位。"""
+    from airadar.providers.contracts import SearchResult
+
+    primary = [
+        SearchResult(title=f"主路{i}", url=f"https://example.com/p{i}", provider="bing")
+        for i in range(5)
+    ]
+    extras = [
+        SearchResult(title="补充0", url="https://baidu.com/x0", provider="baidu")
+    ]
+
+    merged = _merge_results(primary, extras, limit=5, extra_slots=3)
+    assert len(merged) == 5
+    assert len([r for r in merged if r.provider == "baidu"]) == 1
+
+
+def test_dedup_across_channels_keeps_primary_version():
+    """同一页面被两个通道收录时保留主路版本，且不重复。"""
+    from airadar.providers.contracts import SearchResult
+
+    primary = [
+        SearchResult(
+            title="主路标题",
+            url="https://example.com/same",
+            provider="bing",
+        )
+    ]
+    extras = [
+        SearchResult(
+            title="百度标题",
+            url="https://example.com/same?from=baidu",
+            provider="baidu",
+        )
+    ]
+
+    merged = _merge_results(primary, extras, limit=10, extra_slots=3)
+    assert len(merged) == 1
+    assert merged[0].title == "主路标题"
