@@ -269,6 +269,9 @@ class ReportOut(BaseModel):
     status: str
     citations: list[CitationOut] = Field(default_factory=list)
     created_at: datetime
+    # 可下载的衍生文件地址（PDF / DOCX）。为空表示该次深研没有生成。
+    pdf_url: str | None = None
+    docx_url: str | None = None
 
 
 class AdminCreateUserRequest(BaseModel):

@@ -187,6 +187,37 @@ export default function ItemDetailPage() {
     URL.revokeObjectURL(url)
   }
 
+  /**
+   * 下载服务端归档的 PDF / DOCX。
+   * 端点需要会话 Cookie，所以走 fetch 取 blob 再触发下载，
+   * 直接用 <a href> 会被浏览器当成未登录请求。
+   */
+  const downloadAttachment = async (kind: 'pdf' | 'docx') => {
+    if (!report || !job) return
+    setBusy(kind)
+    setError('')
+    try {
+      const response = await fetch(
+        `/api/v1/research-jobs/${job.job.id}/report/${kind}`,
+        { credentials: 'include' },
+      )
+      if (!response.ok) {
+        throw new Error(response.status === 404 ? '该报告没有可下载的附件' : '下载失败')
+      }
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `airadar-research-${job.job.id}.${kind}`
+      anchor.click()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '下载失败')
+    } finally {
+      setBusy('')
+    }
+  }
+
   const handleCancel = async () => {
     if (!job) return
     setBusy('cancel')
@@ -438,7 +469,22 @@ export default function ItemDetailPage() {
 
         {report && (
           <div className="list-block" style={{ marginTop: 16 }}>
-            <div className="page-heading-row"><h4>研究报告（{report.status === 'ready' ? '证据完整' : '证据不完整'}）</h4><button onClick={exportReport}>导出 Markdown</button></div>
+            <div className="page-heading-row">
+              <h4>研究报告（{report.status === 'ready' ? '证据完整' : '证据不完整'}）</h4>
+              <div className="row-actions">
+                {report.pdf_url && (
+                  <button onClick={() => void downloadAttachment('pdf')} disabled={busy === 'pdf'}>
+                    {busy === 'pdf' ? '下载中…' : '下载 PDF'}
+                  </button>
+                )}
+                {report.docx_url && (
+                  <button onClick={() => void downloadAttachment('docx')} disabled={busy === 'docx'}>
+                    {busy === 'docx' ? '下载中…' : '下载 Word'}
+                  </button>
+                )}
+                <button onClick={exportReport}>导出 Markdown</button>
+              </div>
+            </div>
             <MarkdownReport markdown={report.content_markdown} />
             {report.citations.length > 0 && (
               <div className="citation-list">

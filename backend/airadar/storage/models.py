@@ -492,6 +492,10 @@ class ResearchReport(Base):
     content_markdown: Mapped[str] = mapped_column(Text)
     outline: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(24), default="ready")
+    # 上游生成的 PDF / DOCX 归档路径（相对 report_dir）。
+    # 为空表示该次深研没有可下载的衍生文件。
+    pdf_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    docx_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import signal
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import or_, select
 
@@ -88,6 +89,36 @@ async def claim_job(worker_id: str) -> ResearchJob | None:
         return job
 
 
+async def _archive_attachments(
+    attachments: list, job_id: int
+) -> dict[str, str]:
+    """下载并归档深研的 PDF / DOCX，返回 kind → 相对路径 的映射。
+
+    相对路径存库，展示时再拼上报告目录，前端拿不到服务器绝对路径。
+    下载失败不影响任务本身——Markdown 正文才是主产物。
+    """
+    if not attachments:
+        return {}
+    from airadar.research.attachments import download_attachments
+
+    try:
+        saved = await download_attachments(attachments, job_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("worker.attachment_download_failed", error=str(exc)[:150])
+        return {}
+
+    settings = get_settings()
+    base = Path(settings.report_dir)
+    mapping: dict[str, str] = {}
+    for item in saved:
+        try:
+            mapping[item.kind] = str(item.path.relative_to(base))
+        except ValueError:
+            # 不在报告目录内的文件只记绝对路径
+            mapping[item.kind] = str(item.path)
+    return mapping
+
+
 async def run_job(job: ResearchJob, worker_id: str) -> None:
     """执行深研并持久化报告、证据和引用；运行中任务不切换模型配置。"""
     from airadar.api.quota import METRIC_RESEARCH, commit_usage, release
@@ -160,7 +191,10 @@ async def run_job(job: ResearchJob, worker_id: str) -> None:
                     if status.stage in STAGES:
                         current.status = status.stage
                 if status.status == "succeeded":
-                    persist_research_result(db, current, status)
+                    # 附件下载放在事务外：网络 IO 不该占用数据库事务，
+                    # 单个附件失败也不影响 Markdown 正文落库。
+                    attachment_paths = await _archive_attachments(status.attachments, job.id)
+                    persist_research_result(db, current, status, attachment_paths)
                     db.commit()
                     logger.info("worker.job_finished", job_id=job.id, status=current.status)
                     return

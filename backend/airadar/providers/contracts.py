@@ -104,6 +104,18 @@ class ResearchSource(BaseModel):
     content: str = ""
 
 
+class ResearchAttachment(BaseModel):
+    """深研报告的可下载衍生文件。
+
+    上游 GPT Researcher 在同步模式下会一并生成 PDF 与 DOCX，
+    这里只记录其可访问地址，由 AIRadar 侧下载并归档。
+    """
+
+    kind: Literal["pdf", "docx", "md"]
+    url: str
+    size_bytes: int | None = None
+
+
 class ResearchStatus(BaseModel):
     status: str
     progress: float = 0.0
@@ -111,6 +123,8 @@ class ResearchStatus(BaseModel):
     report: str | None = None
     error: str | None = None
     sources: list[ResearchSource] = Field(default_factory=list)
+    # PDF / DOCX 等衍生文件（上游生成，AIRadar 下载归档）
+    attachments: list[ResearchAttachment] = Field(default_factory=list)
 
 
 class CancelResult(BaseModel):

@@ -17,6 +17,7 @@ FAST_LLM / SMART_LLM 决定。因此本适配器不向上游传递模型配置�
 from __future__ import annotations
 
 import time
+from urllib.parse import quote
 
 import httpx
 
@@ -25,6 +26,7 @@ from airadar.core.errors import ModelConfigUnavailable
 from airadar.core.logging import get_logger
 from airadar.providers.contracts import (
     CancelResult,
+    ResearchAttachment,
     ResearchHandle,
     ResearchRequest,
     ResearchSource,
@@ -41,6 +43,8 @@ _REPORT_SOURCE = "web"
 _TONE = "Objective"
 # 同步模式下上游最长研究耗时；留出余量后由 AIRadar 预算兜底
 _SYNC_TIMEOUT_SECONDS = 900
+# 上游把 PDF/DOCX 写到容器内 outputs/，并把该目录挂成静态服务。
+_ATTACHMENT_KINDS = {"pdf_path": "pdf", "docx_path": "docx"}
 
 
 class GPTResearcherProvider:
@@ -105,6 +109,7 @@ class GPTResearcherProvider:
 
         information = body.get("research_information") or {}
         sources = self._extract_sources(information)
+        attachments = self._extract_attachments(body)
 
         logger.info(
             "research.completed",
@@ -113,6 +118,7 @@ class GPTResearcherProvider:
             elapsed_seconds=elapsed,
             source_count=len(sources),
             report_chars=len(report),
+            attachment_count=len(attachments),
         )
 
         handle = ResearchHandle(provider_job_id=research_id or "local", status="running")
@@ -122,8 +128,32 @@ class GPTResearcherProvider:
             stage="writing",
             report=report,
             sources=sources,
+            attachments=attachments,
         )
         return handle
+
+    def _extract_attachments(self, body: dict) -> list[ResearchAttachment]:
+        """解析上游生成的 PDF / DOCX 路径，转成可下载地址。
+
+        上游同步模式返回 `pdf_path` / `docx_path`，形如
+        `outputs/task_xxx_some title.pdf`，文件写在容器内 outputs/
+        并由 `/outputs` 静态路由提供下载。
+
+        这里只取文件名并重新编码——上游文件名含空格与中文，
+        直接拼接会得到非法 URL。
+        """
+        attachments: list[ResearchAttachment] = []
+        for field, kind in _ATTACHMENT_KINDS.items():
+            raw = body.get(field)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            name = raw.strip().rsplit("/", 1)[-1]
+            if not name:
+                continue
+            quoted = quote(name, safe="")
+            url = f"{self._base_url}/outputs/{quoted}"
+            attachments.append(ResearchAttachment(kind=kind, url=url))
+        return attachments
 
     @staticmethod
     def _assert_model_consistent(model_config: dict, report: str) -> None:

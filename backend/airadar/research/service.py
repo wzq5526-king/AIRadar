@@ -272,9 +272,16 @@ def verify_citations(db: Session, report: ResearchReport) -> tuple[int, list[str
 
 
 def persist_research_result(
-    db: Session, job: ResearchJob, result: ResearchStatus
+    db: Session,
+    job: ResearchJob,
+    result: ResearchStatus,
+    attachments: dict[str, str] | None = None,
 ) -> ResearchReport:
-    """持久化报告、证据与引用映射；证据不闭环时不得标记完整成功。"""
+    """持久化报告、证据与引用映射；证据不闭环时不得标记完整成功。
+
+    attachments 是已归档附件的相对路径映射（kind → 相对 report_dir 的路径），
+    由调用方在事务外完成下载后传入，避免网络 IO 占用数据库事务。
+    """
     settings = get_settings()
     markdown = (result.report or "").strip()
     report_dir = Path(settings.report_dir)
@@ -370,6 +377,11 @@ def persist_research_result(
     complete = bool(markdown) and citation_count > 0 and not unmapped
     report.content_markdown = markdown
     report.status = "ready" if complete else "incomplete"
+    # 附件路径随报告一起记录；没有可用附件时保持为空，
+    # 前端据此决定是否显示下载按钮。
+    if attachments:
+        report.pdf_path = attachments.get("pdf") or report.pdf_path
+        report.docx_path = attachments.get("docx") or report.docx_path
     report.outline = {
         "question": job.question,
         "scope": "围绕用户问题的异步研究",

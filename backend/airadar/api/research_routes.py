@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,6 +19,7 @@ from airadar.api.schemas import (
     ResearchJobOut,
     TaskEventOut,
 )
+from airadar.core.config import get_settings
 from airadar.core.errors import ItemNotFound, ResourceNotFound
 from airadar.research.service import cancel_job, create_job, retry_job
 from airadar.storage.models import (
@@ -188,4 +192,69 @@ def get_report(
             for c in citations
         ],
         created_at=report.created_at,
+        pdf_url=_attachment_url(report, "pdf"),
+        docx_url=_attachment_url(report, "docx"),
+    )
+
+
+def _attachment_url(report: ResearchReport, kind: str) -> str | None:
+    """生成附件下载地址；文件缺失时返回 None。
+
+    这里只按 kind 取库里存的路径，不接受用户传入的文件名，
+    避免目录穿越。
+    """
+    stored = report.pdf_path if kind == "pdf" else report.docx_path
+    if not stored:
+        return None
+    base = Path(get_settings().report_dir).resolve()
+    target = (base / stored).resolve()
+    # 双保险：路径必须仍在报告目录内，且文件确实存在
+    if not target.is_relative_to(base) or not target.is_file():
+        return None
+    return f"/api/v1/research-jobs/{report.job_id}/report/{kind}"
+
+
+@router.get("/research-jobs/{job_id}/report/{kind}")
+def download_report_attachment(
+    job_id: int,
+    kind: str,
+    db: Session = Depends(db_session),
+    user: User = Depends(get_current_user),
+) -> FileResponse:
+    """下载深研报告的 PDF / DOCX。
+
+    只允许下载自己的任务产物；文件名由库中记录决定，
+    不接受用户传入路径。
+    """
+    if kind not in ("pdf", "docx"):
+        raise ResourceNotFound("不支持的文件类型")
+
+    job = db.get(ResearchJob, job_id)
+    if job is None or job.user_id != user.id:
+        raise ResourceNotFound("任务不存在")
+
+    report = db.execute(
+        select(ResearchReport)
+        .where(ResearchReport.job_id == job_id)
+        .order_by(ResearchReport.id.desc())
+    ).scalars().first()
+    if report is None:
+        raise ResourceNotFound("报告尚未生成")
+
+    stored = report.pdf_path if kind == "pdf" else report.docx_path
+    if not stored:
+        raise ResourceNotFound("该报告没有可下载的附件")
+
+    base = Path(get_settings().report_dir).resolve()
+    target = (base / stored).resolve()
+    if not target.is_relative_to(base) or not target.is_file():
+        raise ResourceNotFound("附件文件不存在")
+
+    media = "application/pdf" if kind == "pdf" else (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    return FileResponse(
+        path=target,
+        media_type=media,
+        filename=f"research-job-{job_id}.{kind}",
     )

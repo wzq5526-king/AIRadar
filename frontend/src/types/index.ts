@@ -151,6 +151,8 @@ export interface ReportOut {
   status: string
   citations: CitationOut[]
   created_at: string
+  pdf_url: string | null
+  docx_url: string | null
 }
 
 export interface ModelConfigOut {
