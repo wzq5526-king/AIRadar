@@ -124,12 +124,10 @@ OFFICIAL_PLATFORMS = {
     "hugging-face",
     # RSS 源 ID（TrendRadar 的 rss feeds 用 id 标识平台）
     "openai-news",
-    "google-ai",
     "huggingface-blog",
-    "github-ai-ml",
-    "arxiv-ai",
-    "arxiv-cl",
-    "arxiv-lg",
+    "arxiv-ai-ml",
+    "nvidia-blog",
+    "aws-ml-blog",
 }
 
 VERIFIED_PLATFORMS = {
@@ -137,6 +135,7 @@ VERIFIED_PLATFORMS = {
     "jiqizhixin",
     "qbitai",
     "infoq",
+    "infoq-cn",
     "csdn",
     "cnbeta",
     "ithome",
@@ -146,6 +145,7 @@ VERIFIED_PLATFORMS = {
 MEDIA_PLATFORMS = {
     "the-decoder",
     "techcrunch",
+    "techcrunch-ai",
     "venturebeat",
     "huxiu",
     "tmtpost",
@@ -154,14 +154,20 @@ MEDIA_PLATFORMS = {
 
 # AI 垂直信源的可读名称集合。
 # 只有这些源的条目属于「专业 AI 资讯」，社区源命中关键词的多是蹭热点内容。
+#
+# 名称必须与 TrendRadar 配置里的 feeds[].name 完全一致，否则条目会被
+# vertical_only 过滤掉（表现为「抓到了但一条都没进库」）。
+# 2026-12-11 调整：Google AI 博客与 GitHub AI & ML 在本网络下频繁
+# SSL 失败/限流，已换为 InfoQ 中文、TechCrunch AI、AWS 机器学习博客、
+# NVIDIA 博客；三个 arXiv RSS 合并为 arXiv API 一次多分类查询。
 AI_VERTICAL_SOURCES = {
     "Hugging Face 博客",
     "OpenAI 官方",
-    "Google AI 博客",
-    "GitHub AI & ML",
-    "arXiv cs.AI",
-    "arXiv cs.CL",
-    "arXiv cs.LG",
+    "arXiv AI 与机器学习",
+    "InfoQ 中文",
+    "TechCrunch AI",
+    "AWS 机器学习博客",
+    "NVIDIA 博客",
     "机器之心",
     "量子位",
     "InfoQ",
