@@ -14,6 +14,9 @@ export default function Layout({ children }: { children: ReactNode }) {
         <NavLink to="/feed" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
           实用资讯
         </NavLink>
+        <NavLink to="/search" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+          主动搜索
+        </NavLink>
         <NavLink to="/subscriptions" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
           我的关注
         </NavLink>

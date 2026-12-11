@@ -246,3 +246,22 @@ export interface AdminSourceOut {
   last_item_count: number
   last_sync_status: string
 }
+
+export interface SearchResultOut {
+  title: string
+  url: string
+  snippet: string | null
+  source: string | null
+  engine: string | null
+  published_at: string | null
+  in_library: boolean
+  item_id: number | null
+}
+
+export interface ManualSearchOut {
+  query: string
+  results: SearchResultOut[]
+  total: number
+  engine_used: string | null
+  degraded: boolean
+}

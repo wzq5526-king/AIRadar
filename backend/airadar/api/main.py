@@ -18,6 +18,7 @@ from airadar.api import (
     learning_routes,
     model_config_routes,
     research_routes,
+    search_routes,
     security_routes,
     tracking_routes,
 )
@@ -109,6 +110,7 @@ def create_app() -> FastAPI:
     app.include_router(tracking_routes.discovery_router, prefix=prefix)
     app.include_router(learning_routes.router, prefix=prefix)
     app.include_router(research_routes.router, prefix=prefix)
+    app.include_router(search_routes.router, prefix=prefix)
     # 内部检索端点不带业务前缀：上游深研引擎按固定路径调用。
     app.include_router(internal_search_routes.router)
     return app

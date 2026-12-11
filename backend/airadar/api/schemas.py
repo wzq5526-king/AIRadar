@@ -430,3 +430,28 @@ class CandidateOut(BaseModel):
 class ReviewCandidateRequest(BaseModel):
     action: str = Field(pattern="^(approve|reject|merge)$")
     target_entity_id: int | None = None
+
+
+class SearchResultOut(BaseModel):
+    """主动搜索的单条结果。"""
+
+    title: str
+    url: str
+    snippet: str | None = None
+    source: str | None = None
+    engine: str | None = None
+    published_at: str | None = None
+    # 该结果是否已在资讯库中（用于前端标记「已收录」）
+    in_library: bool = False
+    item_id: int | None = None
+
+
+class ManualSearchOut(BaseModel):
+    """主动搜索响应。"""
+
+    query: str
+    results: list[SearchResultOut]
+    total: int
+    # 实际生效的检索通道，便于用户了解结果来源
+    engine_used: str | None = None
+    degraded: bool = False

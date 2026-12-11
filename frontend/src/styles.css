@@ -347,6 +347,15 @@ textarea:focus {
   border-bottom: none;
 }
 
+/* 搜索结果右侧的操作区：原文链接 + 收录按钮 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
 .error-box {
   background: var(--danger-soft);
   color: var(--danger);
