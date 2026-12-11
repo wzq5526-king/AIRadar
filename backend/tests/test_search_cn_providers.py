@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import json
-
 import httpx
-import pytest
 
 from airadar.providers.contracts import SearchRequest
 from airadar.providers.search import ResilientSearchProvider, _merge_results
