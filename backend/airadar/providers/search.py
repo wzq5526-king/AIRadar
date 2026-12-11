@@ -32,7 +32,10 @@ from airadar.providers.search_cn import BaiduSearchProvider, ZhipuSearchProvider
 logger = get_logger("provider")
 
 # 补充通道（按次计费的国内搜索 API）在合并结果中预留的条数。
-# 太少则补充内容露不出来，太多则浪费付费额度。
+# 语义：当主路结果足够时，补充通道最多占这么多条——太少则补充内容
+# 露不出来，太多则浪费付费额度。
+# 主路结果不足时（例如 Bing 网页版硬上限只有 10 条，而用户要 30 条），
+# 缺口会全部让给补充通道补齐，此时不受这个上限约束。
 _EXTRA_SLOTS = 3
 
 # 兜底直连 Bing 用常规浏览器 UA；实测缺 UA 时会被重定向到空正文页。
@@ -161,6 +164,11 @@ class SearXNGSearchProvider:
         # 显式指定引擎，避免走通到当前网络下已失效的引擎而拖慢整体检索。
         self._engines = engines if engines is not None else settings.search_engines
         self._client: httpx.AsyncClient | None = None
+
+    @property
+    def max_results(self) -> int:
+        """SearXNG 单次可返回较多结果，设为 30。"""
+        return 30
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -353,6 +361,15 @@ class BingDirectSearchProvider:
         self._search_url = base_url or settings.bing_search_url
         self._client: httpx.AsyncClient | None = None
 
+    @property
+    def max_results(self) -> int:
+        """Bing 网页版单页固定返回 10 条。
+
+        实测：count=20 / count=50 / first 分页参数都无效，
+        返回结果完全相同，因此硬上限就是 10。
+        """
+        return 10
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
@@ -447,11 +464,17 @@ def _merge_results(
     primary_picked = _take(primary_rows, primary_quota)
     extra_picked = _take(extra_rows, extra_quota)
 
-    # 主路结果不足时，把名额让给补充通道
+    # 主路结果不足时，把名额让给补充通道。
+    # 这一步很关键：主路有物理上限（如 Bing 网页版只有 10 条），
+    # 用户要更多时只能靠补充通道补齐，否则 limit 再大也没用。
     if len(primary_picked) < primary_quota:
-        extra_picked += _take(
-            extra_rows[len(extra_picked) :], primary_quota - len(primary_picked)
-        )
+        shortfall = primary_quota - len(primary_picked)
+        extra_picked += _take(extra_rows[len(extra_picked) :], shortfall)
+
+    # 仍不足时，用主路剩余结果补满（主路实际返回数可能少于请求数）
+    total = len(primary_picked) + len(extra_picked)
+    if total < limit:
+        primary_picked += _take(primary_rows[len(primary_picked) :], limit - total)
 
     return primary_picked + extra_picked
 
@@ -496,20 +519,27 @@ class ResilientSearchProvider:
             await extra.aclose()
 
     async def search(self, request: SearchRequest) -> list[SearchResult]:
+        limit = request.limit
+        # 主路能给的条数有物理上限（Bing 网页版固定 10 条）。
+        # 用户要的更多时，剩下的交给补充通道补齐。
+        primary_cap = min(limit, getattr(self._primary, "max_results", 10))
+
         primary_results: list[SearchResult] = []
         try:
-            primary_results = await self._primary.search(request)
+            primary_results = await self._primary.search(
+                request.model_copy(update={"limit": primary_cap})
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("search.primary_failed", provider="bing", error=str(exc))
 
-        extra_results = await self._search_extras(request)
+        extra_results = await self._search_extras(request, limit - len(primary_results))
 
         if primary_results or extra_results:
             # 补充通道按次计费，给它们预留固定槽位，
             # 避免主路把名额占满导致补充结果被截掉（白花额度）。
             extra_slots = min(len(extra_results), _EXTRA_SLOTS)
             return _merge_results(
-                primary_results, extra_results, request.limit, extra_slots
+                primary_results, extra_results, limit, extra_slots
             )
 
         logger.warning("search.primary_empty", provider="bing", query=request.query[:80])
@@ -523,16 +553,26 @@ class ResilientSearchProvider:
             )
         return secondary_results
 
-    async def _search_extras(self, request: SearchRequest) -> list[SearchResult]:
+    async def _search_extras(
+        self, request: SearchRequest, needed: int
+    ) -> list[SearchResult]:
         """并行查询国内搜索通道。单个通道失败不影响其它通道。
 
-        只向补充通道请求预留槽位那么多条：按次计费的通道多取没有意义，
-        反而更快耗尽当日免费额度。
+        - needed：主路没填满、还需要的条数。
+        - 主路够用时仍会取少量补充结果（_EXTRA_SLOTS 条），
+          目的是让结果来自多个来源；这部分会占用付费额度，
+          但用量很小（百度按天发放 50 次免费额度）。
+        - 主路给不满时，缺口全部交给补充通道补齐。
         """
         if not self._extras:
             return []
-        extra_request = request.model_copy(update={"limit": _EXTRA_SLOTS})
-        tasks = [extra.search(extra_request) for extra in self._extras]
+        tasks = []
+        for extra in self._extras:
+            cap = getattr(extra, "max_results", 10)
+            # 主路有缺口时按缺口取；没有缺口时只取少量用于多样性
+            want = needed if needed > 0 else _EXTRA_SLOTS
+            want = max(1, min(want, cap))
+            tasks.append(extra.search(request.model_copy(update={"limit": want})))
         responses = await asyncio.gather(*tasks, return_exceptions=True)
         collected: list[SearchResult] = []
         for extra, response in zip(self._extras, responses, strict=True):

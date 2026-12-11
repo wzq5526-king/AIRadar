@@ -78,8 +78,11 @@ def search_channels(_: User = Depends(require_admin)) -> dict:
     ]
     return {"channels": channels}
 
-# 单次主动搜索返回上限，避免用户一次拉太多把上游打爆。
-_MAX_LIMIT = 20
+# 单次主动搜索返回上限。
+# 各通道物理上限不同：Bing 网页版固定 10 条、百度标准版 20 条、智谱 50 条。
+# 提高上限的价值在于多通道叠加能给出更多不同来源的结果，
+# 同时避免单次拉太多把上游打爆。
+_MAX_LIMIT = 50
 
 
 def _parse_published(value: str | None) -> datetime | None:

@@ -123,6 +123,15 @@ class CancelResult(BaseModel):
 class SearchProvider(Protocol):
     async def search(self, request: SearchRequest) -> list[SearchResult]: ...
 
+    @property
+    def max_results(self) -> int:
+        """该通道单次最多能返回多少条结果。
+
+        聚合层据此按通道能力分配请求量：主路能力不足时，
+        用补充通道补齐用户要求的条数。缺省 10。
+        """
+        return 10
+
 
 @runtime_checkable
 class FetchProvider(Protocol):

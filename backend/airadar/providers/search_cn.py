@@ -94,6 +94,11 @@ class ZhipuSearchProvider:
     def enabled(self) -> bool:
         return bool(self._api_key)
 
+    @property
+    def max_results(self) -> int:
+        """智谱单次最多 50 条（官方取值范围 1–50）。"""
+        return 50
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
@@ -206,6 +211,11 @@ class BaiduSearchProvider:
     def remaining(self) -> int:
         """当日剩余可用的免费额度。"""
         return self._quota.remaining
+
+    @property
+    def max_results(self) -> int:
+        """百度标准版单次最多 20 条（top_k 上限）。"""
+        return 20
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:

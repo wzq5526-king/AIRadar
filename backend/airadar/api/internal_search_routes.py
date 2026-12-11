@@ -60,7 +60,7 @@ async def internal_search(
     list[{url, raw_content}]。raw_content 放结果摘要，
     上游会按需再抓取页面正文。
     """
-    limit = max(1, min(limit, 30))
+    limit = max(1, min(limit, 50))
     provider = get_search_provider()
     results = await provider.search(SearchRequest(query=query, limit=limit))
     return [

@@ -95,6 +95,8 @@ export default function SearchPage() {
               <option value={5}>5 条</option>
               <option value={10}>10 条</option>
               <option value={20}>20 条</option>
+              <option value={30}>30 条</option>
+              <option value={50}>50 条</option>
             </select>
           </div>
         </div>
