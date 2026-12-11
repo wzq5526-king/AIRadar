@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airadar.api.deps import db_session, get_current_user, verify_csrf
+from airadar.api.deps import db_session, get_current_user, require_admin, verify_csrf
 from airadar.api.schemas import ManualSearchOut, SearchResultOut
 from airadar.core.errors import ResourceNotFound
 from airadar.core.logging import get_logger
@@ -27,6 +27,56 @@ from airadar.storage.models import Item, User
 logger = get_logger("api.search")
 
 router = APIRouter(prefix="/search", tags=["search"])
+
+
+@router.get("/channels", response_model=dict)
+def search_channels(_: User = Depends(require_admin)) -> dict:
+    """返回各检索通道的启用状态与额度情况（管理员可见）。
+
+    百度通道按天发放免费额度，管理员需要能看到剩余量，
+    避免额度用尽后不知情地拿不到补充结果。
+    """
+    from airadar.core.config import get_settings
+
+    settings = get_settings()
+    provider = get_search_provider()
+
+    channels = [
+        {
+            "name": "Bing 直连",
+            "key": "bing",
+            "enabled": True,
+            "note": "免费主路，无需 Key",
+        },
+        {
+            "name": "SearXNG",
+            "key": "searxng",
+            "enabled": True,
+            "note": f"免费备路，引擎：{settings.search_engines}",
+        },
+        {
+            "name": "智谱搜索",
+            "key": "zhipu",
+            "enabled": bool(settings.zhipu_api_key),
+            "note": (
+                f"按次计费 0.01 元起，引擎 {settings.zhipu_search_engine}"
+                if settings.zhipu_api_key
+                else "未配置 API Key"
+            ),
+        },
+        {
+            "name": "百度搜索",
+            "key": "baidu",
+            "enabled": bool(settings.baidu_search_api_key),
+            "note": (
+                f"每日剩余免费额度 {provider.baidu_remaining}/"
+                f"{settings.baidu_daily_free_limit}"
+                if settings.baidu_search_api_key
+                else "未配置 API Key"
+            ),
+        },
+    ]
+    return {"channels": channels}
 
 # 单次主动搜索返回上限，避免用户一次拉太多把上游打爆。
 _MAX_LIMIT = 20

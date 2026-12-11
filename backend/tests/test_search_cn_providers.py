@@ -6,7 +6,11 @@ import httpx
 
 from airadar.providers.contracts import SearchRequest
 from airadar.providers.search import ResilientSearchProvider, _merge_results
-from airadar.providers.search_cn import BaiduSearchProvider, ZhipuSearchProvider
+from airadar.providers.search_cn import (
+    BaiduSearchProvider,
+    ZhipuSearchProvider,
+    _DailyQuota,
+)
 
 
 class _Response:
@@ -107,28 +111,115 @@ async def test_zhipu_handles_network_error():
     assert await provider.search(SearchRequest(query="RSS", limit=5)) == []
 
 
-async def test_baidu_parses_web_results():
-    """正确解析 web_results 数组。"""
+async def test_baidu_parses_references():
+    """正确解析 references 数组。"""
     payload = {
-        "web_results": [
+        "request_id": "req-123",
+        "references": [
             {
+                "id": 1,
                 "title": "百度结果",
                 "url": "https://example.com/b",
-                "content": "百度摘要",
-                "site_name": "掘金",
+                "snippet": "百度摘要",
+                "website": "掘金",
                 "date": "2026-12-02",
             }
-        ]
+        ],
     }
-    client, _ = _zhipu_client(payload)
+    client, captured = _zhipu_client(payload)
     provider = BaiduSearchProvider(api_key="sk-test")
     provider._client = client
 
     results = await provider.search(SearchRequest(query="RSS", limit=10))
     assert len(results) == 1
     assert results[0].title == "百度结果"
+    assert results[0].snippet == "百度摘要"
+    assert results[0].source == "掘金"
+    assert results[0].published_at == "2026-12-02"
     assert results[0].provider == "baidu"
     assert results[0].engine == "百度"
+
+    # 请求体必须符合百度真实协议：messages + search_source + resource_type_filter
+    body = captured["json"]
+    assert body["messages"] == [{"role": "user", "content": "RSS"}]
+    assert body["search_source"] == "baidu_search_v2"
+    assert body["edition"] == "standard"
+    assert body["resource_type_filter"][0]["type"] == "web"
+
+
+async def test_baidu_truncates_long_query():
+    """content 超过 72 字符会被百度静默截断，这里主动截断。"""
+    payload = {"references": []}
+    client, captured = _zhipu_client(payload)
+    provider = BaiduSearchProvider(api_key="sk-test")
+    provider._client = client
+
+    long_query = "很长的关键词" * 20
+    await provider.search(SearchRequest(query=long_query, limit=5))
+    assert len(captured["json"]["messages"][0]["content"]) == 72
+
+
+async def test_baidu_respects_daily_quota():
+    """达到当日额度上限后不再发请求。"""
+    calls = {"count": 0}
+
+    class Client:
+        async def post(self, url, json=None, headers=None):  # noqa: ANN001
+            calls["count"] += 1
+            return _Response(200, {"references": []})
+
+        async def aclose(self):
+            return None
+
+    provider = BaiduSearchProvider(api_key="sk-test")
+    provider._limit = 3
+    provider._quota = _DailyQuota(3)
+    provider._client = Client()
+
+    for _ in range(10):
+        await provider.search(SearchRequest(query="RSS", limit=5))
+
+    assert calls["count"] == 3, "超出每日额度后仍在发请求"
+    assert provider.remaining == 0
+
+
+async def test_baidu_quota_resets_next_day():
+    """跨天之后额度重新可用。"""
+    provider = BaiduSearchProvider(api_key="sk-test")
+    provider._quota = _DailyQuota(2)
+    # 先用掉额度
+    assert provider._quota.try_consume() is True
+    assert provider._quota.try_consume() is True
+    assert provider._quota.try_consume() is False
+
+    # 模拟跨天：把内部日期改成昨天
+    provider._quota._day = provider._quota._day - __import__("datetime").timedelta(days=1)
+    assert provider._quota.try_consume() is True
+
+
+async def test_baidu_handles_quota_exhausted_response():
+    """服务端返回 429 时不抛异常，直接返回空。"""
+
+    class Client:
+        async def post(self, url, json=None, headers=None):  # noqa: ANN001
+            return _Response(429, {"code": "QUOTA_USER_DAILY_FREE"})
+
+        async def aclose(self):
+            return None
+
+    provider = BaiduSearchProvider(api_key="sk-test")
+    provider._client = Client()
+
+    assert await provider.search(SearchRequest(query="RSS", limit=5)) == []
+
+
+async def test_baidu_handles_error_code_in_body():
+    """响应体带 code 时视为失败。"""
+    client, _ = _zhipu_client({"code": "QUOTA_USER_DAILY_FREE", "message": "额度用尽"})
+    provider = BaiduSearchProvider(api_key="sk-test")
+    provider._client = client
+
+    assert await provider.search(SearchRequest(query="RSS", limit=5)) == []
 
 
 async def test_baidu_skipped_without_api_key():

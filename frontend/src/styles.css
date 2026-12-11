@@ -356,6 +356,25 @@ textarea:focus {
   font-size: 12px;
 }
 
+/* 通道启用状态标记 */
+.tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.tag-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag-off {
+  background: var(--border);
+  color: var(--text-muted);
+}
+
 .error-box {
   background: var(--danger-soft);
   color: var(--danger);

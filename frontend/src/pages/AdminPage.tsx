@@ -4,6 +4,7 @@ import { apiFetch, ApiError } from '../lib/api'
 import { useSession } from '../lib/session'
 import ContentTrackingPanel from './ContentTrackingPanel'
 import ModelConfigPanel from './ModelConfigPanel'
+import SearchChannelsPanel from './SearchChannelsPanel'
 
 interface AdminUser {
   id: number
@@ -77,7 +78,7 @@ function UsersPanel() {
 export default function AdminPage() {
   const { me } = useSession()
   const [params, setParams] = useSearchParams()
-  const tab = ['users', 'content', 'models'].includes(params.get('tab') ?? '') ? params.get('tab')! : 'users'
+  const tab = ['users', 'content', 'models', 'search'].includes(params.get('tab') ?? '') ? params.get('tab')! : 'users'
   if (me?.user.role !== 'admin') {
     return <><h1 className="page-title">管理后台</h1><div className="error-box">仅管理员可访问该页面。</div></>
   }
@@ -89,8 +90,9 @@ export default function AdminPage() {
         <button className={tab === 'users' ? 'active' : ''} onClick={() => setParams({ tab: 'users' })}>用户与配额</button>
         <button className={tab === 'content' ? 'active' : ''} onClick={() => setParams({ tab: 'content' })}>内容与追踪</button>
         <button className={tab === 'models' ? 'active' : ''} onClick={() => setParams({ tab: 'models' })}>模型配置</button>
+        <button className={tab === 'search' ? 'active' : ''} onClick={() => setParams({ tab: 'search' })}>检索通道</button>
       </div>
-      {tab === 'content' ? <ContentTrackingPanel /> : tab === 'models' ? <ModelConfigPanel /> : <UsersPanel />}
+      {tab === 'content' ? <ContentTrackingPanel /> : tab === 'models' ? <ModelConfigPanel /> : tab === 'search' ? <SearchChannelsPanel /> : <UsersPanel />}
     </>
   )
 }

@@ -167,3 +167,24 @@ def test_collect_requires_title_and_url(client, normal_user):
         headers=headers,
     )
     assert response.status_code == 404
+
+
+def test_search_channels_requires_admin(client, normal_user):
+    """普通用户看不到通道状态（含额度信息）。"""
+    headers = _auth(client)
+    response = client.get("/api/v1/search/channels", headers=headers)
+    assert response.status_code in (401, 403)
+
+
+def test_search_channels_admin_can_read(client, admin_user):
+    """管理员能看到各通道状态。"""
+    response = login(client, "admin", "admin-password-123")
+    assert response.status_code == 200
+    response = client.get("/api/v1/search/channels")
+    assert response.status_code == 200
+    channels = response.json()["channels"]
+    keys = {c["key"] for c in channels}
+    assert {"bing", "searxng", "zhipu", "baidu"} == keys
+    # 未配置 Key 的付费通道应显示为未启用
+    baidu = next(c for c in channels if c["key"] == "baidu")
+    assert baidu["enabled"] is False

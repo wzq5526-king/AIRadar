@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     # 百度：标准版 0.036 元/次，每月 1500 次免费额度（按天发放约 50 次）。
     baidu_search_api_key: str = Field(default="")
     baidu_search_url: str = Field(default="https://qianfan.baidubce.com/v2/ai_search/web_search")
+    # 百度每日免费额度上限（百度侧每天发放约 50 次）。
+    # 本地按天计数，达到上限后不再发请求，避免持续触发 429。
+    # 留少量余量，防止本地计数与百度发放节奏不一致把当天额度用穿。
+    baidu_daily_free_limit: int = Field(default=45)
     gpt_researcher_base_url: str = Field(default="http://gpt-researcher:8000")
     trendradar_output_dir: str = Field(default="/opt/airadar/vendor/trendradar/output")
     llm_base_url: str = Field(default="")

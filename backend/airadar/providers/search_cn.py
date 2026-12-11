@@ -1,15 +1,22 @@
 """国内搜索 API 适配器。
 
-目前支持智谱（bigmodel）网络搜索：
-- 端点：POST https://open.bigmodel.cn/api/paas/v4/web_search
-- 价格：search_std 0.01 元/次、search_pro 0.03 元/次、
-  search_pro_sogou / search_pro_quark 0.05 元/次（按次计费，不计 token）
-- 优点：国内直连、延迟低、中文质量好、可切换搜狗/夸克生态
+目前支持智谱（bigmodel）与百度（千帆 AI 搜索）两家的网络搜索。
+两家都是按次计费、不计 token；未配置 API Key 时通道自动跳过。
 
-未配置 API Key 时自动跳过，不影响其它检索通道。
+额度与限流策略（关键约束）：
+- 百度 AI 搜索每月 1500 次免费额度，按天发放约 50 次。
+  免费状态下限流 1 QPS，超额不收费而是返回 429 QUOTA_USER_DAILY_FREE。
+- 因此百度通道必须做「本地每日配额闸门」：自己计数，
+  达到当日上限就不再发请求，避免在额度已耗尽时反复触发 429。
+- 智谱无每日免费额度限制，按次计费（search_std 0.01 元/次），
+  但同样需要限流保护，避免并发打爆账号。
 """
 
 from __future__ import annotations
+
+import asyncio
+import threading
+from datetime import UTC, date, datetime
 
 import httpx
 
@@ -28,9 +35,53 @@ _ENGINE_NAMES = {
     "search_pro_quark": "夸克",
 }
 
+# 百度免费额度每天发放约 50 次。这里留一点余量，
+# 避免本地计数与百度侧发放节奏不一致时把当天额度用穿。
+_BAIDU_DAILY_FREE_LIMIT = 45
+
+
+class _DailyQuota:
+    """按天计数的本地配额闸门（线程安全）。
+
+    用途：百度免费额度是「按天发放」而非一次性给足，
+    当日用完后服务端会一直返回 429。本地提前拦住，
+    既省无谓请求，也避免把 429 当成故障反复重试。
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._lock = threading.Lock()
+        self._day: date | None = None
+        self._used = 0
+
+    def try_consume(self) -> bool:
+        """尝试占用一次额度；已用尽返回 False。"""
+        today = datetime.now(UTC).date()
+        with self._lock:
+            if self._day != today:
+                self._day = today
+                self._used = 0
+            if self._used >= self._limit:
+                return False
+            self._used += 1
+            return True
+
+    @property
+    def remaining(self) -> int:
+        today = datetime.now(UTC).date()
+        with self._lock:
+            if self._day != today:
+                return self._limit
+            return max(0, self._limit - self._used)
+
 
 class ZhipuSearchProvider:
-    """智谱网络搜索。"""
+    """智谱网络搜索。
+
+    端点：POST https://open.bigmodel.cn/api/paas/v4/web_search
+    价格：search_std 0.01 元/次、search_pro 0.03 元/次、
+    search_pro_sogou / search_pro_quark 0.05 元/次
+    """
 
     def __init__(self, api_key: str | None = None, engine: str | None = None) -> None:
         settings = get_settings()
@@ -126,24 +177,35 @@ class ZhipuSearchProvider:
 
 
 class BaiduSearchProvider:
-    """百度搜索 API。
+    """百度 AI 搜索。
 
     端点：POST https://qianfan.baidubce.com/v2/ai_search/web_search
-    价格：标准版 0.036 元/次，每月 1500 次免费额度（按天发放约 50 次）
-    优点：国内内容覆盖广、免费额度按天刷新
+    认证：Authorization: Bearer <API Key>（不需要 access_token 交换）
+    价格：标准版 0.036 元/次，每月 1500 次免费额度、按天发放约 50 次
 
-    未配置 API Key 时自动跳过。
+    额度策略：只使用免费额度，不开通后付费。
+    本地按天计数，达到当日上限（留 5 次余量）后直接跳过，
+    避免服务端持续返回 429 QUOTA_USER_DAILY_FREE。
     """
 
     def __init__(self, api_key: str | None = None) -> None:
         settings = get_settings()
         self._api_key = api_key if api_key is not None else settings.baidu_search_api_key
         self._base_url = settings.baidu_search_url
+        self._limit = max(1, min(settings.baidu_daily_free_limit, _BAIDU_DAILY_FREE_LIMIT))
+        self._quota = _DailyQuota(self._limit)
         self._client: httpx.AsyncClient | None = None
+        # 串行化请求：百度免费限流 1 QPS，并发调用只会互相踩踏。
+        self._lock = asyncio.Lock()
 
     @property
     def enabled(self) -> bool:
         return bool(self._api_key)
+
+    @property
+    def remaining(self) -> int:
+        """当日剩余可用的免费额度。"""
+        return self._quota.remaining
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -159,19 +221,45 @@ class BaiduSearchProvider:
         if not self._api_key:
             return []
 
+        if not self._quota.try_consume():
+            logger.info(
+                "search.baidu_quota_exhausted",
+                limit=self._limit,
+                day=datetime.now(UTC).date().isoformat(),
+            )
+            return []
+
         client = await self._get_client()
         payload = {
-            "query": request.query,
-            "count": max(1, min(request.limit, 20)),
+            # 百度只支持单轮输入，content 超过 72 字符会被静默截断。
+            "messages": [{"role": "user", "content": request.query[:72]}],
+            "search_source": "baidu_search_v2",
+            "edition": "standard",
+            "resource_type_filter": [
+                {"type": "web", "top_k": max(1, min(request.limit, 20))}
+            ],
+            # 关闭 query 改写：保留用户原词，避免偏离意图。
+            "query_policy": {"enable_rewrite": False},
         }
         try:
-            response = await client.post(
-                self._base_url,
-                json=payload,
-                headers={"Authorization": f"Bearer {self._api_key}"},
-            )
+            # 串行发送：免费额度限 1 QPS。
+            async with self._lock:
+                response = await client.post(
+                    self._base_url,
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                )
         except httpx.HTTPError as exc:
             logger.warning("search.baidu_failed", error=str(exc))
+            return []
+
+        if response.status_code == 429:
+            # 额度用尽或 QPS 超限：本地计数已经拦了一层，
+            # 这里再兜底，避免继续消耗服务端额度。
+            logger.warning(
+                "search.baidu_rate_limited",
+                remaining=self._quota.remaining,
+            )
             return []
 
         if response.status_code != 200:
@@ -184,14 +272,15 @@ class BaiduSearchProvider:
             logger.warning("search.baidu_invalid_json")
             return []
 
-        if isinstance(body, dict) and body.get("error_code"):
+        if isinstance(body, dict) and body.get("code"):
             logger.warning(
                 "search.baidu_error",
-                code=str(body.get("error_code"))[:20],
+                code=str(body.get("code"))[:40],
+                remaining=self._quota.remaining,
             )
             return []
 
-        rows = body.get("web_results") if isinstance(body, dict) else None
+        rows = body.get("references") if isinstance(body, dict) else None
         if not isinstance(rows, list):
             return []
 
@@ -202,12 +291,13 @@ class BaiduSearchProvider:
             url = str(row.get("url") or "").strip()
             if not url:
                 continue
+            snippet = str(row.get("snippet") or row.get("content") or "").strip()
             results.append(
                 SearchResult(
                     title=str(row.get("title") or url).strip(),
                     url=url,
-                    snippet=str(row.get("content") or "").strip() or None,
-                    source=str(row.get("site_name") or "百度").strip() or "百度",
+                    snippet=snippet or None,
+                    source=str(row.get("website") or "百度").strip() or "百度",
                     engine="百度",
                     published_at=str(row.get("date") or "").strip() or None,
                     provider="baidu",

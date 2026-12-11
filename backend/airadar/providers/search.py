@@ -450,10 +450,15 @@ class ResilientSearchProvider:
         zhipu = ZhipuSearchProvider()
         if zhipu.enabled:
             self._extras.append(zhipu)
-        baidu = BaiduSearchProvider()
-        if baidu.enabled:
-            self._extras.append(baidu)
+        self._baidu = BaiduSearchProvider()
+        if self._baidu.enabled:
+            self._extras.append(self._baidu)
         self._engines = [e for e in settings.search_engines.split(",") if e.strip()]
+
+    @property
+    def baidu_remaining(self) -> int:
+        """百度通道当日剩余免费额度；未启用时返回 0。"""
+        return self._baidu.remaining
 
     async def aclose(self) -> None:
         await self._primary.aclose()
