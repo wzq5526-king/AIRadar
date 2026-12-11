@@ -61,6 +61,15 @@ class Settings(BaseSettings):
     internal_search_token: str = Field(default="")
     # 上游深研引擎访问内部检索端点的地址（容器内网）。
     internal_search_endpoint: str = Field(default="http://airadar-api:8000/internal/search")
+
+    # 国内搜索 API（按次计费，不计 token）。未配置 Key 时该通道自动跳过。
+    # 智谱：search_std 0.01 元/次，可选搜狗/夸克引擎覆盖腾讯系内容。
+    zhipu_api_key: str = Field(default="")
+    zhipu_search_url: str = Field(default="https://open.bigmodel.cn/api/paas/v4/web_search")
+    zhipu_search_engine: str = Field(default="search_std")
+    # 百度：标准版 0.036 元/次，每月 1500 次免费额度（按天发放约 50 次）。
+    baidu_search_api_key: str = Field(default="")
+    baidu_search_url: str = Field(default="https://qianfan.baidubce.com/v2/ai_search/web_search")
     gpt_researcher_base_url: str = Field(default="http://gpt-researcher:8000")
     trendradar_output_dir: str = Field(default="/opt/airadar/vendor/trendradar/output")
     llm_base_url: str = Field(default="")

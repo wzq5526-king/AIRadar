@@ -8,6 +8,7 @@ SSRF 防护：
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import re
@@ -19,7 +20,14 @@ import httpx
 
 from airadar.core.config import get_settings
 from airadar.core.logging import get_logger
-from airadar.providers.contracts import FetchedDocument, FetchRequest, SearchRequest, SearchResult
+from airadar.providers.contracts import (
+    FetchedDocument,
+    FetchRequest,
+    SearchProvider,
+    SearchRequest,
+    SearchResult,
+)
+from airadar.providers.search_cn import BaiduSearchProvider, ZhipuSearchProvider
 
 logger = get_logger("provider")
 
@@ -96,6 +104,28 @@ def canonicalize_url(url: str) -> str:
         "ref",
         "referrer",
         "spm",
+        # 搜索引擎结果里常见的非标准跟踪参数。
+        # 不去掉会导致同一页面被不同通道当成两条结果。
+        "utm",
+        "source",
+        "from",
+        "from_source",
+        "src",
+        "sourceid",
+        "wfr",
+        "for",
+        "sp",
+        "seid",
+        "rsv_pq",
+        "rsv_t",
+        "rsv_spt",
+        "rsv_idx",
+        "rsv_dl",
+        "rsv_cpt",
+        "rsv_er",
+        "_t",
+        "yclid",
+        "msclkid",
     }
     query_parts = []
     for part in parsed.query.split("&"):
@@ -372,27 +402,64 @@ class BingDirectSearchProvider:
         return results
 
 
-class ResilientSearchProvider:
-    """检索主路 + 备路的组合。
+def _merge_results(
+    primary: list[SearchResult],
+    extras: list[SearchResult],
+    limit: int,
+) -> list[SearchResult]:
+    """合并多通道结果，按规范化 URL 去重，主路优先。
 
+    同一个页面可能同时被多个通道收录（标题写法可能不同），
+    这里以规范化 URL 为准保留首条，优先用主路的结果。
+    """
+    merged: list[SearchResult] = []
+    seen: set[str] = set()
+    for row in list(primary) + list(extras):
+        if not row.url:
+            continue
+        key = canonicalize_url(row.url)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+        if len(merged) >= limit:
+            break
+    return merged
+
+
+class ResilientSearchProvider:
+    """多通道检索聚合。
     选型依据（服务器网络实测，2026-12）：
-    - Bing 网页直连：8/8 成功、平均 0.40s、每次 10 条、无验证码，最稳，作主路。
+    - Bing 网页直连：8/8 成功、平均 0.40s、每次 10 条、无验证码，作主路。
     - SearXNG：引擎层经 curl_cffi 请求 Bing 会拿到 302 且正文为空；
       360 搜索在高频访问下会跳验证码，mwmbl 成功率仅 50%。
       保留作备路，在主路异常时接管。
+    - 国内搜索 API（智谱 / 百度）：按次计费，覆盖面与主路互补。
+      未配置 Key 时自动跳过，不影响其它通道。
 
-    主路：Bing 直连；备路：SearXNG。
+    策略：主路与国内通道并行取结果，按规范化 URL 合并去重；
+    主路为空时才启用备路。
     """
 
     def __init__(self) -> None:
         settings = get_settings()
         self._primary = BingDirectSearchProvider()
         self._secondary = SearXNGSearchProvider()
+        self._extras: list[SearchProvider] = []
+        # 未配置 Key 的通道直接跳过，避免无谓的失败请求。
+        zhipu = ZhipuSearchProvider()
+        if zhipu.enabled:
+            self._extras.append(zhipu)
+        baidu = BaiduSearchProvider()
+        if baidu.enabled:
+            self._extras.append(baidu)
         self._engines = [e for e in settings.search_engines.split(",") if e.strip()]
 
     async def aclose(self) -> None:
         await self._primary.aclose()
         await self._secondary.aclose()
+        for extra in self._extras:
+            await extra.aclose()
 
     async def search(self, request: SearchRequest) -> list[SearchResult]:
         primary_results: list[SearchResult] = []
@@ -401,8 +468,10 @@ class ResilientSearchProvider:
         except Exception as exc:  # noqa: BLE001
             logger.warning("search.primary_failed", provider="bing", error=str(exc))
 
-        if primary_results:
-            return primary_results
+        extra_results = await self._search_extras(request)
+
+        if primary_results or extra_results:
+            return _merge_results(primary_results, extra_results, request.limit)
 
         logger.warning("search.primary_empty", provider="bing", query=request.query[:80])
         secondary_results = await self._secondary.search(request)
@@ -414,6 +483,24 @@ class ResilientSearchProvider:
                 query=request.query[:80],
             )
         return secondary_results
+
+    async def _search_extras(self, request: SearchRequest) -> list[SearchResult]:
+        """并行查询国内搜索通道。单个通道失败不影响其它通道。"""
+        if not self._extras:
+            return []
+        tasks = [extra.search(request) for extra in self._extras]
+        responses = await asyncio.gather(*tasks, return_exceptions=True)
+        collected: list[SearchResult] = []
+        for extra, response in zip(self._extras, responses, strict=True):
+            if isinstance(response, BaseException):
+                logger.warning(
+                    "search.extra_failed",
+                    provider=type(extra).__name__,
+                    error=str(response)[:120],
+                )
+                continue
+            collected.extend(response)
+        return collected
 
 
 _search_provider: ResilientSearchProvider | None = None
