@@ -67,10 +67,13 @@ def search_channels(_: User = Depends(require_admin)) -> dict:
         {
             "name": "百度搜索",
             "key": "baidu",
-            "enabled": bool(settings.baidu_search_api_key),
+            # 熔断（欠费/额度尽）时标记为不可用，而不是继续显示「已启用」，
+            # 否则管理员看到「已启用」却拿不到结果，无法定位问题。
+            "enabled": bool(settings.baidu_search_api_key)
+            and provider.baidu_unavailable_reason is None,
             "note": (
-                f"每日剩余免费额度 {provider.baidu_remaining}/"
-                f"{settings.baidu_daily_free_limit}"
+                (provider.baidu_unavailable_reason or f"每日剩余免费额度 {provider.baidu_remaining}/"
+                 f"{settings.baidu_daily_free_limit}")
                 if settings.baidu_search_api_key
                 else "未配置 API Key"
             ),

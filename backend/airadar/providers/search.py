@@ -512,6 +512,11 @@ class ResilientSearchProvider:
         """百度通道当日剩余免费额度；未启用时返回 0。"""
         return self._baidu.remaining
 
+    @property
+    def baidu_unavailable_reason(self) -> str | None:
+        """百度通道不可用的原因（欠费 / 当日额度尽 / QPS 限流）。"""
+        return self._baidu.unavailable_reason
+
     async def aclose(self) -> None:
         await self._primary.aclose()
         await self._secondary.aclose()
