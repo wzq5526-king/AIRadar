@@ -68,6 +68,7 @@ export default function ItemDetailPage() {
   const [question, setQuestion] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const [favorited, setFavorited] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -94,6 +95,9 @@ export default function ItemDetailPage() {
             if (!cancelled) setReport(reportPayload)
           }
         }
+        // 收藏状态随详情一起取，避免额外一次请求渲染后才知道
+        const favPayload = await apiFetch<{ item_ids: number[] }>('/me/favorites/ids')
+        if (!cancelled) setFavorited(favPayload.item_ids.includes(itemId))
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof ApiError ? err.message : '加载失败')
@@ -105,6 +109,24 @@ export default function ItemDetailPage() {
       cancelled = true
     }
   }, [itemId])
+
+  const toggleFavorite = async () => {
+    setBusy('favorite')
+    setError('')
+    try {
+      if (favorited) {
+        await apiFetch(`/me/favorites/${itemId}`, { method: 'DELETE' })
+        setFavorited(false)
+      } else {
+        await apiFetch(`/me/favorites/${itemId}`, { method: 'POST' })
+        setFavorited(true)
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '操作失败')
+    } finally {
+      setBusy('')
+    }
+  }
 
   async function pollJob(jobId: number) {
     try {
@@ -270,6 +292,17 @@ export default function ItemDetailPage() {
       )}
 
       {error && <div className="error-box">{error}</div>}
+
+      <div className="row-actions" style={{ marginTop: 8 }}>
+        <button
+          className={favorited ? 'primary' : ''}
+          onClick={() => void toggleFavorite()}
+          disabled={busy === 'favorite'}
+        >
+          {busy === 'favorite' ? '处理中…' : favorited ? '★ 已收藏' : '☆ 收藏'}
+        </button>
+        <Link to="/my">我的产物与收藏 →</Link>
+      </div>
 
       <div className="card">
         <div className="item-meta"><span className="badge">{detail.item.primary_type}</span><span className="badge">{detail.item.event_type}</span><span>版本 {detail.item.version ?? '未知'}</span>{detail.item.official_mirror && <span>官方内容·镜像获取</span>}</div>

@@ -308,6 +308,25 @@ class UserSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class UserFavorite(Base):
+    """用户收藏的资讯。
+
+    一个人收藏一条资讯是幂等的：重复收藏返回已有记录而不是报错，
+    这样前端可以放心地反复点击。
+    """
+
+    __tablename__ = "user_favorites"
+    __table_args__ = (
+        UniqueConstraint("user_id", "item_id", name="uq_user_favorite_item"),
+        Index("ix_user_favorites_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class UserFeedPreference(Base):
     __tablename__ = "user_feed_preferences"
 

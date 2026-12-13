@@ -27,6 +27,7 @@ from airadar.providers.contracts import (
     SearchRequest,
     SearchResult,
 )
+from airadar.providers.ranking import build_query, rerank
 from airadar.providers.search_cn import BaiduSearchProvider, ZhipuSearchProvider
 
 logger = get_logger("provider")
@@ -529,23 +530,34 @@ class ResilientSearchProvider:
         # 用户要的更多时，剩下的交给补充通道补齐。
         primary_cap = min(limit, getattr(self._primary, "max_results", 10))
 
+        # 查询构造：给中文技术 query 补上下文词，缩小上游语义空间。
+        # 实测 Bing 对「RAG 评估指标」这类 query 直接返回百度百科和营销软文。
+        effective_query = build_query(request.query)
+
         primary_results: list[SearchResult] = []
         try:
             primary_results = await self._primary.search(
-                request.model_copy(update={"limit": primary_cap})
+                request.model_copy(
+                    update={"limit": primary_cap, "query": effective_query}
+                )
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("search.primary_failed", provider="bing", error=str(exc))
 
-        extra_results = await self._search_extras(request, limit - len(primary_results))
+        extra_results = await self._search_extras(
+            request.model_copy(update={"query": effective_query}),
+            limit - len(primary_results),
+        )
 
         if primary_results or extra_results:
             # 补充通道按次计费，给它们预留固定槽位，
             # 避免主路把名额占满导致补充结果被截掉（白花额度）。
             extra_slots = min(len(extra_results), _EXTRA_SLOTS)
-            return _merge_results(
+            merged = _merge_results(
                 primary_results, extra_results, limit, extra_slots
             )
+            # 重排：按查询覆盖率与域名权威度把真相关的结果提到前面。
+            return rerank(effective_query, merged)
 
         logger.warning("search.primary_empty", provider="bing", query=request.query[:80])
         secondary_results = await self._secondary.search(request)

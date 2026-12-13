@@ -7,6 +7,7 @@ import ItemDetailPage from './pages/ItemDetailPage'
 import AdminPage from './pages/AdminPage'
 import SubscriptionsPage from './pages/SubscriptionsPage'
 import SearchPage from './pages/SearchPage'
+import MyArtifactsPage from './pages/MyArtifactsPage'
 
 export default function App() {
   const { me, loading } = useSession()
@@ -31,6 +32,7 @@ export default function App() {
         <Route path="/items/:id" element={<ItemDetailPage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/subscriptions" element={<SubscriptionsPage />} />
+        <Route path="/my" element={<MyArtifactsPage />} />
         <Route path="/admin" element={<AdminPage />} />
         <Route path="*" element={<Navigate to="/feed" replace />} />
       </Routes>

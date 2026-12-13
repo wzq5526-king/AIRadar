@@ -274,6 +274,64 @@ class ReportOut(BaseModel):
     docx_url: str | None = None
 
 
+class MyReportOut(BaseModel):
+    """报告中心列表项。
+
+    只列出概览信息，正文通过 /research-jobs/{id}/report 单独取，
+    避免列表页把几十份报告的正文全拉回来。
+    """
+
+    id: int
+    job_id: int
+    item_id: int
+    item_title: str
+    question: str
+    status: str
+    citation_count: int = 0
+    pdf_url: str | None = None
+    docx_url: str | None = None
+    created_at: datetime
+
+
+class MyLearningCardOut(BaseModel):
+    """学习卡列表项。"""
+
+    id: int
+    item_id: int
+    item_title: str
+    status: str
+    overview: str = ""
+    resource_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class MyArtifactListOut(BaseModel):
+    """用户产物分页列表。"""
+
+    total: int
+    limit: int
+    offset: int
+    items: list[MyReportOut | MyLearningCardOut] = Field(default_factory=list)
+
+
+class FavoriteOut(BaseModel):
+    id: int
+    item_id: int
+    item_title: str
+    item_url: str
+    source: str | None = None
+    published_at: str | None = None
+    created_at: datetime
+
+
+class FavoriteListOut(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[FavoriteOut] = Field(default_factory=list)
+
+
 class AdminCreateUserRequest(BaseModel):
     username: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=8, max_length=256)

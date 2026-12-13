@@ -267,3 +267,51 @@ export interface ManualSearchOut {
   engine_used: string | null
   degraded: boolean
 }
+
+export interface MyReportOut {
+  id: number
+  job_id: number
+  item_id: number
+  item_title: string
+  question: string
+  status: string
+  citation_count: number
+  pdf_url: string | null
+  docx_url: string | null
+  created_at: string
+}
+
+export interface MyLearningCardOut {
+  id: number
+  item_id: number
+  item_title: string
+  status: string
+  overview: string
+  resource_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface MyArtifactListOut {
+  total: number
+  limit: number
+  offset: number
+  items: (MyReportOut | MyLearningCardOut)[]
+}
+
+export interface FavoriteOut {
+  id: number
+  item_id: number
+  item_title: string
+  item_url: string
+  source: string | null
+  published_at: string | null
+  created_at: string
+}
+
+export interface FavoriteListOut {
+  total: number
+  limit: number
+  offset: number
+  items: FavoriteOut[]
+}

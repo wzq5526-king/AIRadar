@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     # 本地按天计数，达到上限后不再发请求，避免持续触发 429。
     # 留少量余量，防止本地计数与百度发放节奏不一致把当天额度用穿。
     baidu_daily_free_limit: int = Field(default=45)
+    # 百度通道开关。留空 Key 也能保留配置便于日后恢复，
+    # 但显式关闭更清楚——2026-12-13 查实该账号的赠送额度未生效，
+    # 所有调用都按 0.036 元/次走按量后付费，因此暂时停用。
+    baidu_search_enabled: bool = Field(default=True)
     gpt_researcher_base_url: str = Field(default="http://gpt-researcher:8000")
     trendradar_output_dir: str = Field(default="/opt/airadar/vendor/trendradar/output")
     llm_base_url: str = Field(default="")

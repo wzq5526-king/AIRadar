@@ -280,6 +280,7 @@ class BaiduSearchProvider:
     def __init__(self, api_key: str | None = None) -> None:
         settings = get_settings()
         self._api_key = api_key if api_key is not None else settings.baidu_search_api_key
+        self._enabled = settings.baidu_search_enabled
         self._base_url = settings.baidu_search_url
         self._limit = max(1, min(settings.baidu_daily_free_limit, _BAIDU_DAILY_FREE_LIMIT))
         self._quota = _DailyQuota(self._limit, tz=_quota_tz())
@@ -290,7 +291,7 @@ class BaiduSearchProvider:
 
     @property
     def enabled(self) -> bool:
-        return bool(self._api_key)
+        return bool(self._api_key) and self._enabled
 
     @property
     def remaining(self) -> int:
@@ -299,9 +300,11 @@ class BaiduSearchProvider:
 
     @property
     def unavailable_reason(self) -> str | None:
-        """通道熔断中的原因；正常时为 None。"""
+        """通道不可用的原因（手动停用 / 欠费 / 当日额度尽 / QPS 限流）。"""
         if not self._api_key:
             return "未配置 API Key"
+        if not self._enabled:
+            return "已手动停用"
         return self._breaker.reason
 
     @property
@@ -355,7 +358,7 @@ class BaiduSearchProvider:
             self._client = None
 
     async def search(self, request: SearchRequest) -> list[SearchResult]:
-        if not self._api_key:
+        if not self._api_key or not self._enabled:
             return []
 
         if not self._breaker.allow():

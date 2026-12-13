@@ -20,6 +20,9 @@ export default function Layout({ children }: { children: ReactNode }) {
         <NavLink to="/subscriptions" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
           我的关注
         </NavLink>
+        <NavLink to="/my" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+          我的产物
+        </NavLink>
         {me?.user.role === 'admin' && (
           <NavLink to="/admin" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
             管理后台
