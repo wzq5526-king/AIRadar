@@ -149,6 +149,11 @@ def canonicalize_url(url: str) -> str:
     netloc = parsed.netloc.lower()
     if netloc.startswith("www."):
         netloc = netloc[4:]
+    # 知乎专栏的两种域名指向同一篇文章
+    # （www.zhihu.com/p/123 与 zhuanlan.zhihu.com/p/123），
+    # 不归一化会在结果里出现两条一模一样的条目。
+    if netloc in {"zhihu.com", "zhuanlan.zhihu.com"}:
+        netloc = "zhihu.com"
     return urlunparse((parsed.scheme.lower(), netloc, path, "", "&".join(query_parts), ""))
 
 

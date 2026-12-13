@@ -154,3 +154,24 @@ def test_rerank_single():
     """单条安全。"""
     single = [_r("Only", "https://example.com/a")]
     assert rerank("q", single) == single
+
+
+# ---------- URL 归一化 ----------
+
+
+def test_canonicalize_merges_zhihu_domains():
+    """知乎两种域名指向同一篇文章，应归一化成一条。"""
+    from airadar.providers.search import canonicalize_url
+
+    a = canonicalize_url("https://www.zhihu.com/p/675509396")
+    b = canonicalize_url("https://zhuanlan.zhihu.com/p/675509396")
+    assert a == b, "知乎专栏的两种域名应归一化"
+
+
+def test_canonicalize_keeps_other_sites_distinct():
+    """其它站点不受影响。"""
+    from airadar.providers.search import canonicalize_url
+
+    a = canonicalize_url("https://zhihu.com/p/1")
+    b = canonicalize_url("https://cnblogs.com/p/1")
+    assert a != b
