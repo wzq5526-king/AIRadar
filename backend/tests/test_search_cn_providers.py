@@ -138,7 +138,7 @@ async def test_baidu_parses_references():
         ],
     }
     client, captured = _zhipu_client(payload)
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     provider._client = client
 
     results = await provider.search(SearchRequest(query="RSS", limit=10))
@@ -162,7 +162,7 @@ async def test_baidu_truncates_long_query():
     """content 超过 72 字符会被百度静默截断，这里主动截断。"""
     payload = {"references": []}
     client, captured = _zhipu_client(payload)
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     provider._client = client
 
     long_query = "很长的关键词" * 20
@@ -183,7 +183,7 @@ async def test_baidu_respects_daily_quota():
             return None
 
     store = _isolated_store()
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     provider._store = store
     provider._client = Client()
     # 该优先级的日预算设为 3
@@ -262,7 +262,7 @@ async def test_baidu_handles_quota_exhausted_response():
         async def aclose(self):
             return None
 
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     provider._client = Client()
 
     assert await provider.search(SearchRequest(query="RSS", limit=5)) == []
@@ -271,7 +271,7 @@ async def test_baidu_handles_quota_exhausted_response():
 async def test_baidu_handles_error_code_in_body():
     """响应体带 code 时视为失败。"""
     client, _ = _zhipu_client({"code": "QUOTA_USER_DAILY_FREE", "message": "额度用尽"})
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     provider._client = client
 
     assert await provider.search(SearchRequest(query="RSS", limit=5)) == []
@@ -406,3 +406,33 @@ def test_dedup_across_channels_keeps_primary_version():
     merged = _merge_results(primary, extras, limit=10, extra_slots=3)
     assert len(merged) == 1
     assert merged[0].title == "主路标题"
+
+
+async def test_baidu_disabled_by_default():
+    """百度通道默认关闭。
+
+    2026-12-14 起停用：SearXNG 备路单独可用（实测 5 个查询全部返回
+    10 条），覆盖面不比百度差，且没有按次计费的成本。
+    Key 保留在配置里，恢复时把 baidu_search_enabled 改回 true 即可。
+    """
+    from airadar.core.config import get_settings
+
+    settings = get_settings()
+    assert settings.baidu_search_enabled is False, "百度通道应默认关闭"
+
+    # 默认构造的通道应处于停用状态
+    provider = BaiduSearchProvider(api_key="sk-test")
+    assert provider.enabled is False
+    assert provider.unavailable_reason == "已手动停用"
+
+    # Key 都没配时，报「未配置 API Key」更贴近真实原因
+    no_key = BaiduSearchProvider(api_key="")
+    assert no_key.enabled is False
+    assert no_key.unavailable_reason == "未配置 API Key"
+
+
+async def test_baidu_can_be_enabled_explicitly():
+    """显式启用时通道可用——这是日后恢复的路径。"""
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
+    assert provider.enabled is True
+    assert provider.unavailable_reason is None

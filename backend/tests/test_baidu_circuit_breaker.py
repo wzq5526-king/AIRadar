@@ -49,7 +49,7 @@ class _Client:
 
 
 def _provider_with(responses: list[_Response]) -> tuple[BaiduSearchProvider, _Client]:
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     # 每个测试用独立的配额库，避免跨测试累积影响断言
     import tempfile
     from pathlib import Path
@@ -90,7 +90,7 @@ async def test_quota_released_on_daily_quota_exhausted():
 
 async def test_quota_released_on_network_error():
     """网络异常也退还。"""
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
 
     class _ErrorClient:
         async def post(self, url, json=None, headers=None):  # noqa: ANN001
@@ -194,7 +194,7 @@ def test_channels_show_unavailable_reason(client, admin_user):
     """熔断原因要能被管理员看到，而不是继续显示「已启用」。"""
     from tests.secure_payload import login
 
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     provider._breaker.trip("账户欠费，需要充值后才能使用", 3600)
 
     assert provider.unavailable_reason is not None
@@ -217,7 +217,7 @@ def test_channels_show_unavailable_reason(client, admin_user):
 )
 def test_breaker_timeout_by_error_type(code, expected_seconds):
     """不同错误对应不同熔断时长。"""
-    provider = BaiduSearchProvider(api_key="sk-test")
+    provider = BaiduSearchProvider(api_key="sk-test", enabled=True)
     provider._handle_rate_limit(code)
     blocked = provider._breaker._blocked_until
     assert blocked is not None

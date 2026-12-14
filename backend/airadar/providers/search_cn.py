@@ -226,10 +226,14 @@ class BaiduSearchProvider:
     避免服务端持续返回 429 QUOTA_USER_DAILY_FREE。
     """
 
-    def __init__(self, api_key: str | None = None) -> None:
+    def __init__(self, api_key: str | None = None, enabled: bool | None = None) -> None:
         settings = get_settings()
         self._api_key = api_key if api_key is not None else settings.baidu_search_api_key
-        self._enabled = settings.baidu_search_enabled
+        # enabled 可显式覆盖配置。默认走全局开关——
+        # 2026-12-14 起默认关闭，Key 保留在配置里便于日后恢复。
+        self._enabled = (
+            settings.baidu_search_enabled if enabled is None else enabled
+        )
         self._base_url = settings.baidu_search_url
         self._limit = max(1, min(settings.baidu_daily_free_limit, _BAIDU_DAILY_FREE_LIMIT))
         self._breaker = _ChannelCircuitBreaker()
@@ -281,7 +285,7 @@ class BaiduSearchProvider:
 
     @property
     def unavailable_reason(self) -> str | None:
-        """通道不可用的原因（手动停用 / 欠费 / 当日额度尽 / QPS 限流）。"""
+        """通道不可用的原因（未配置 Key / 手动停用 / 欠费 / 当日额度尽 / QPS 限流）。"""
         if not self._api_key:
             return "未配置 API Key"
         if not self._enabled:
