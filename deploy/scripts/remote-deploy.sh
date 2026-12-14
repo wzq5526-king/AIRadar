@@ -48,6 +48,21 @@ cp -f "$SOURCE_DIR/deploy/scripts"/*.sh "$DEPLOY_DIR/scripts/"
 cp -f "$SOURCE_DIR/deploy/docker"/* "$DEPLOY_DIR/docker/" 2>/dev/null || true
 chmod +x "$DEPLOY_DIR/scripts"/*.sh
 
+# systemd 单元（日志归档定时器等）。新增或修改单元后要 reload + 重启 timer，
+# 否则服务器上跑的仍是旧单元。
+if [[ -d "$SOURCE_DIR/deploy/systemd" ]]; then
+  for unit in "$SOURCE_DIR/deploy/systemd"/*.service "$SOURCE_DIR/deploy/systemd"/*.timer; do
+    [[ -f "$unit" ]] || continue
+    name="$(basename "$unit")"
+    if ! cmp -s "$unit" "/etc/systemd/system/$name"; then
+      log "更新 systemd 单元: $name"
+      cp -f "$unit" "/etc/systemd/system/$name"
+      systemctl daemon-reload
+      systemctl enable --now "$name" 2>/dev/null || true
+    fi
+  done
+fi
+
 # 3. 同步 GPT Researcher 上游源码（固定 v3.8.0）
 # 服务器无法直连 github.com git 协议，codeload 可用；失败不阻断其它组件部署。
 GPTR_VERSION="${GPTR_VERSION:-v3.8.0}"

@@ -1,0 +1,18 @@
+[Unit]
+Description=AIRadar 容器日志归档
+Documentation=file:///opt/airadar/deploy/scripts/log-rotate.sh
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/opt/airadar/env/.env
+Environment=DEPLOY_DIR=/opt/airadar/deploy
+Environment=LOG_DIR=/opt/airadar/logs/containers
+Environment=LOG_RETENTION_DAYS=12
+ExecStart=/bin/bash /opt/airadar/deploy/scripts/log-rotate.sh
+# 归档失败不重试：日志归档失败不影响主服务，下次调度会补上
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=每日 AIRadar 容器日志归档
+Documentation=file:///opt/airadar/deploy/scripts/log-rotate.sh
+
+[Timer]
+# 每天 03:17 归档一次。
+# 特意避开整点：整点是各类定时任务扎堆的时刻，错开能避免与备份、
+# 其它系统任务争抢 IO。
+OnCalendar=*-*-* 03:17:00
+# 机器关机错过的档期，开机后补跑一次
+Persistent=true
+# 随机延迟最多 5 分钟，进一步避开整点高峰
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
