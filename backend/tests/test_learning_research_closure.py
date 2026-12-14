@@ -30,11 +30,8 @@ from tests.secure_payload import login
 
 class FakeSearch:
     async def search(self, request):
-        # 不按 resource_kinds 判断——资源发现已改为「合并搜索 + 本地分类」，
-        # 查询方式不再携带类型信息。这里按查询词判断是否该返回结果：
-        # 合并查询与 official_doc 补搜都含 "docs"。
-        if "docs" not in request.query:
-            return []
+        # 始终返回一条结果——搜索通道本来就有结果，
+        # 资源类型由实现侧的分类器判定，不该由假 provider 预设。
         return [
             SearchResult(
                 title="Official Docs",

@@ -160,8 +160,8 @@ async def test_supplement_only_when_results_present(monkeypatch):
 
         async def search(self, request, priority=0):  # noqa: ANN001
             calls.append(request.query)
-            # 合并查询：一次返回一条论文
-            if request.query == "LangGraph official docs paper arxiv github demo tutorial":
+            # 主查询（普通查询）：一次返回一条论文
+            if request.query == "LangGraph":
                 return [_result("A paper", "https://arxiv.org/abs/2401.00001")]
             # 补搜查询：返回空（模拟这些类型确实没结果）
             return []
@@ -229,56 +229,38 @@ class _SimpleItem:
         self.source_tier = "community"
 
 
-# ---------- 合并查询词构造 ----------
+@pytest.mark.asyncio
+async def test_main_query_has_no_type_signals(monkeypatch):
+    """主查询必须只带主题名，不带资源类型信号。
 
-
-def test_merged_query_within_baidu_limit():
-    """查询词必须控制在百度 72 字符截断线内。
-
-    超出会被静默截断——实测取每组 2 个词会到 80 字符，
-    末尾的 'demo example' 直接被切掉。
+    实测（Bing 通道）：合并查询「主题 + docs paper arxiv github demo
+    tutorial」会让结果泛化——品牌词主导，返回的全是登录页和产品页，
+    反而丢掉具体文档和源码。5 个主题的对比里，合并为主时
+    Claude Code 一条资源都没找到。
     """
-    from airadar.learning.service import _build_merged_query
+    from airadar.learning import service as learning_service
 
-    for subject in [
-        "LangGraph",
-        "Claude Code",
-        "MCP 协议",
-        "vLLM",
-        "RAG 评估",
-        "SomeVeryLongModelName-Version-2026",
-        "SuperLongProductNameForTestingPurposes",
-    ]:
-        q = _build_merged_query(subject, "")
-        assert len(q) <= 72, f"'{subject}' 的查询词 {len(q)} 字符，超出百度限制"
+    calls: list[str] = []
 
+    class _Provider:
+        max_results = 10
 
-def test_merged_query_keeps_arxiv():
-    """查询词必须含 arxiv。
+        async def search(self, request, priority=0):  # noqa: ANN001
+            calls.append(request.query)
+            return [_result("Claude by Anthropic", "https://claude.ai/")]
 
-    只带 'paper' 会被前面的词稀释——实测 5 个主题的论文命中率
-    合并策略 0/5，分类策略 4/5。
-    """
-    from airadar.learning.service import _build_merged_query
+        async def aclose(self):
+            return None
 
-    for subject in ["LangGraph", "Claude Code", "MCP 协议"]:
-        q = _build_merged_query(subject, "")
-        assert "arxiv" in q, f"'{subject}' 的查询词缺少 arxiv：{q}"
+    provider = _Provider()
+    monkeypatch.setattr(learning_service, "get_search_provider", lambda: provider)
+    monkeypatch.setattr(learning_service, "get_fetch_provider", lambda: _FakeFetcher())
 
+    item = _SimpleItem("Claude Code")
+    await learning_service.discover_resources(_FakeDB(), item, ["Claude Code"])
 
-def test_merged_query_truncates_subject_not_hints():
-    """主题名过长时截主题名，保留关键词。"""
-    from airadar.learning.service import _build_merged_query
-
-    q = _build_merged_query("A" * 200, "")
-    assert len(q) <= 72
-    assert "arxiv" in q, "关键词必须完整保留"
-
-
-def test_merged_query_contains_all_type_signals():
-    """查询词覆盖四类资源的检索信号。"""
-    from airadar.learning.service import _build_merged_query
-
-    q = _build_merged_query("LangGraph", "").lower()
-    for signal in ("docs", "paper", "github", "demo"):
-        assert signal in q, f"查询词缺少 {signal} 信号：{q}"
+    assert calls, "应至少调用一次搜索"
+    main_query = calls[0]
+    assert main_query == "Claude Code", f"主查询应只带主题名，实际 {main_query!r}"
+    for signal in ("docs", "paper", "arxiv", "github", "demo", "tutorial"):
+        assert signal not in main_query, f"主查询不应含类型信号 {signal!r}"

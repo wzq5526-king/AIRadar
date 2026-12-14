@@ -60,10 +60,10 @@ RESOURCE_KIND_HINTS = {
     "tutorial": ["tutorial", "quick start", "how to", "实战", "教程"],
 }
 
-# 合并搜索时一次取多少条结果。
+# 单次搜索取多少条结果。
 # 原先是 4 种类型各 6 条（24 条候选），但学习卡最多只引用 8 个资源，
-# 24 条里绝大多数用不上。取 16 条足够覆盖 4 类各 2-3 条。
-_MERGED_SEARCH_LIMIT = 16
+# 24 条里绝大多数用不上。取 16 条足够覆盖各类型 2-3 条。
+_SEARCH_LIMIT = 16
 
 # 每种资源类型最多保留几条。
 _PER_KIND_LIMIT = 3
@@ -176,14 +176,25 @@ def resource_snapshot_version(db: Session, item_id: int) -> str:
 async def discover_resources(db: Session, item: Item, entity_names: list[str]) -> list[Resource]:
     """发现并验证候选资源，结果写入全局资源表。
 
-    搜索次数：正常路径只调 1 次。原先按资源类型各调一次（4 次），
-    但百度这类按次计费的通道，4 次就是 4 份额度——实测一天生成
-    几张学习卡就能吃掉整个交互预算。
+    搜索次数：正常路径 1 次主查询 + 1 次补搜。原先按资源类型各调一次
+    （4 次），但百度这类按次计费的通道，4 次就是 4 份额度。
 
-    现在把 4 组关键词合成一条查询，一次拿回一批候选，
-    再按 URL/标题特征本地分类到各类型。只有当某类型一个都没
-    找到时，才对该类型补搜一次（降级路径，最多再花 4 次，
-    但只在合并搜索失效时才发生）。
+    **主查询用普通查询（只带主题名），不带资源类型信号。**
+    实测（2026-12-14，Bing 通道）：合并查询「主题 + docs paper arxiv
+    github demo tutorial」会让 Bing 的结果泛化——品牌词主导，
+    返回的全是登录页和产品页，反而丢掉了具体文档和源码：
+
+        普通查询 "Claude Code"
+          → code.claude.com/docs ✓  github.com/anthropics/claude-code ✓
+            runoob 安装教程 ✓
+        合并查询 "Claude Code official docs paper arxiv github demo tutorial"
+          → Claude.ai 登录页 / 下载页 / 百度百科 ✗
+
+    5 个主题的对比：合并为主时 Claude Code 一条资源都没找到，
+    改普通查询后 official_doc / source_code / tutorial 覆盖从 3/5 提到 4/5。
+
+    资源类型信号放在**补搜**里用——那时明确知道缺哪类，
+    信号是加法而非干扰。
     """
     search_provider = get_search_provider()
     fetch_provider = get_fetch_provider()
@@ -198,25 +209,25 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
             version_hint = name
             break
 
-    # --- 第一次：合并搜索 ---
-    merged_query = _build_merged_query(subject, version_hint)
     candidates: dict[str, Resource] = {}
-    # 记录每类已找到几个，用于补搜时决定还要几条
+    # 每种类型已找到几个，用于补搜时决定还要几条
     per_kind_counts: dict[str, int] = {}
     # 已经处理过的 URL，避免重复抓取
     seen_urls: set[str] = set()
 
+    # --- 第一次：主查询（普通查询，不带类型信号）---
+    main_query = f"{subject} {version_hint}".strip()
     try:
-        merged_results = await search_with_priority(
+        main_results = await search_with_priority(
             search_provider,
-            SearchRequest(query=merged_query, limit=_MERGED_SEARCH_LIMIT),
+            SearchRequest(query=main_query, limit=_SEARCH_LIMIT),
             quota_store.PRIORITY_INTERACTIVE,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("learning.search_failed", kind="merged", error=str(exc))
-        merged_results = []
+        logger.warning("learning.search_failed", kind="main", error=str(exc))
+        main_results = []
 
-    for result in merged_results:
+    for result in main_results:
         kind = classify_resource(result.url, result.title or "")
         if kind not in RESOURCE_KIND_HINTS:
             # 不属于目标类型的（如 video、community）跳过
@@ -231,11 +242,11 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
             candidates.setdefault(kind, resource)
             per_kind_counts[kind] = per_kind_counts.get(kind, 0) + 1
 
-    # --- 降级：某类型一个都没找到时，单独补搜 ---
-    # 关键约束：合并搜索一条都没返回时**不补搜**。
+    # --- 降级：某类型一个都没找到时，补搜一次 ---
+    # 关键约束：主查询一条都没返回时**不补搜**。
     # 那种情况说明搜索通道本身出了问题（限流、额度尽、关键词全不匹配），
-    # 再补搜 4 次只会连续失败 4 次，白烧 4 份额度还拿不到结果。
-    if merged_results:
+    # 再补搜只会连续失败，白烧额度还拿不到结果。
+    if main_results:
         missing_kinds = [k for k in RESOURCE_KIND_HINTS if not candidates.get(k)]
         if missing_kinds:
             logger.info(
@@ -243,16 +254,13 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
                 missing=",".join(missing_kinds),
                 found=len(candidates),
             )
-        # 缺失类型**合并成一条查询**再补搜一次——它们本来都是
-        # 「没搜到」而不是「搜错了」，一条带多组关键词的查询就能覆盖。
-        # 补搜次数固定为 1，总次数 = 1（合并）+ 1（补搜）= 2，
-        # 比原先按类型各搜一次（4 次）省一半。
-        if missing_kinds:
-            supplement_query = _build_supplement_query(subject, version_hint, missing_kinds)
+            supplement_query = _build_supplement_query(
+                subject, version_hint, missing_kinds
+            )
             try:
                 extra = await search_with_priority(
                     search_provider,
-                    SearchRequest(query=supplement_query, limit=_MERGED_SEARCH_LIMIT),
+                    SearchRequest(query=supplement_query, limit=_SEARCH_LIMIT),
                     quota_store.PRIORITY_INTERACTIVE,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -274,34 +282,6 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
                     per_kind_counts[kind] = per_kind_counts.get(kind, 0) + 1
 
     return list(candidates.values())
-
-
-def _build_merged_query(subject: str, version_hint: str) -> str:
-    """把 4 组类型关键词合成一条查询。
-
-    百度会按 query 长度截断（**72 字符**），超出会被静默截断——
-    实测取每组 2 个词会到 80 字符，末尾的 "demo example" 直接被切掉。
-
-    所以选词要精炼：每组取最具检索价值的词，且整体控制在 72 字符内。
-    选词规则经过实测对比：
-    - paper 组必须带 "arxiv"——只带 "paper" 会被前面的词稀释，
-      实测 5 个主题的论文命中率合并策略 0/5，分类策略 4/5；
-    - "official documentation" 太长，用 "official docs" 替代；
-    - demo 组用 "demo" 即可，"playground" 收益不明显。
-    """
-    core = f"{subject} {version_hint}".strip()
-    # 五类资源的检索信号。控制在 72 字符内是硬约束——
-    # 百度超出会静默截断，末尾的词直接消失。
-    hints = "official docs paper arxiv github demo tutorial"
-    query = f"{core} {hints}".strip()
-    # 兜底：主题名本身可能很长（模型名 + 版本号），
-    # 截断时要保证 hints 完整，否则恰好丢掉最有效的 "arxiv"
-    if len(query) > 72:
-        budget = 72 - len(hints) - 1
-        query = (
-            f"{core[:budget].strip()} {hints}" if budget > 0 else f"{core[:71]} arxiv"
-        )
-    return query
 
 
 def _build_supplement_query(
