@@ -212,3 +212,58 @@ class _SimpleItem:
         self.event_type = "other"
         self.source = "test"
         self.source_tier = "community"
+
+
+# ---------- 合并查询词构造 ----------
+
+
+def test_merged_query_within_baidu_limit():
+    """查询词必须控制在百度 72 字符截断线内。
+
+    超出会被静默截断——实测取每组 2 个词会到 80 字符，
+    末尾的 'demo example' 直接被切掉。
+    """
+    from airadar.learning.service import _build_merged_query
+
+    for subject in [
+        "LangGraph",
+        "Claude Code",
+        "MCP 协议",
+        "vLLM",
+        "RAG 评估",
+        "SomeVeryLongModelName-Version-2026",
+        "SuperLongProductNameForTestingPurposes",
+    ]:
+        q = _build_merged_query(subject, "")
+        assert len(q) <= 72, f"'{subject}' 的查询词 {len(q)} 字符，超出百度限制"
+
+
+def test_merged_query_keeps_arxiv():
+    """查询词必须含 arxiv。
+
+    只带 'paper' 会被前面的词稀释——实测 5 个主题的论文命中率
+    合并策略 0/5，分类策略 4/5。
+    """
+    from airadar.learning.service import _build_merged_query
+
+    for subject in ["LangGraph", "Claude Code", "MCP 协议"]:
+        q = _build_merged_query(subject, "")
+        assert "arxiv" in q, f"'{subject}' 的查询词缺少 arxiv：{q}"
+
+
+def test_merged_query_truncates_subject_not_hints():
+    """主题名过长时截主题名，保留关键词。"""
+    from airadar.learning.service import _build_merged_query
+
+    q = _build_merged_query("A" * 200, "")
+    assert len(q) <= 72
+    assert "arxiv" in q, "关键词必须完整保留"
+
+
+def test_merged_query_contains_all_type_signals():
+    """查询词覆盖四类资源的检索信号。"""
+    from airadar.learning.service import _build_merged_query
+
+    q = _build_merged_query("LangGraph", "").lower()
+    for signal in ("docs", "paper", "github", "demo"):
+        assert signal in q, f"查询词缺少 {signal} 信号：{q}"
