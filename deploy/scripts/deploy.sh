@@ -118,6 +118,17 @@ airadar_compose run --rm --no-deps --entrypoint python airadar-api \
 
 # 6. 按目标版本更新容器
 log "[6/8] 启动容器"
+
+# 6.0 重建前归档日志
+# 容器一旦重建，Docker 的 json-file 日志目录随旧容器一起删除，
+# 两次归档定时任务之间的日志会永久丢失。这里在重建前先把
+# 现有日志导出到宿主机归档目录，补上这个缺口。
+# 失败不阻断部署——归档只是尽力而为，不能因为日志问题挡住发布。
+if [[ -x "$SCRIPT_DIR/log-rotate.sh" ]]; then
+  log "[6.0/8] 重建前归档容器日志"
+  bash "$SCRIPT_DIR/log-rotate.sh" 2>&1 | tee -a "$LOG_FILE" || log "警告：日志归档失败，不影响部署"
+fi
+
 if [[ "$IMAGE_MODE" == "build" ]]; then
   # 镜像已在本地构建完成，避免向远端仓库发起不必要的拉取
   airadar_compose up -d --pull never 2>&1 | tee -a "$LOG_FILE"
