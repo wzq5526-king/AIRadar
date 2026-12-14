@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
@@ -135,7 +136,17 @@ class CancelResult(BaseModel):
 
 @runtime_checkable
 class SearchProvider(Protocol):
-    async def search(self, request: SearchRequest) -> list[SearchResult]: ...
+    async def search(
+        self,
+        request: SearchRequest,
+        priority: int = 0,
+    ) -> list[SearchResult]:
+        """检索。
+
+        priority 用于按次计费通道的额度分级：数值越大优先级越高，
+        优先动用额度。不支持分级的通道忽略该参数。
+        """
+        ...
 
     @property
     def max_results(self) -> int:
@@ -164,3 +175,32 @@ class ResearchProvider(Protocol):
 @runtime_checkable
 class LLMProvider(Protocol):
     async def generate_structured(self, request: StructuredRequest) -> StructuredResult: ...
+
+
+def supports_priority(provider: object) -> bool:
+    """判断通道是否支持 priority 参数。
+
+    外部替换进来的 provider（测试替身、自定义实现）签名可能只有
+    request 一个参数，直接传 priority 会 TypeError。
+    """
+    try:
+        signature = inspect.signature(provider.search)  # type: ignore[attr-defined]
+    except (TypeError, ValueError):
+        return False
+    for name, param in signature.parameters.items():
+        if name == "priority":
+            return True
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
+
+
+async def search_with_priority(
+    provider: SearchProvider,
+    request: SearchRequest,
+    priority: int,
+) -> list[SearchResult]:
+    """按通道能力调用 search——支持则传优先级，否则只传 request。"""
+    if supports_priority(provider):
+        return await provider.search(request, priority=priority)
+    return await provider.search(request)

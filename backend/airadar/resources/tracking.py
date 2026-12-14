@@ -16,7 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from airadar.core.config import get_settings
-from airadar.providers.contracts import SearchProvider, SearchRequest
+from airadar.providers import quota_store
+from airadar.providers.contracts import SearchProvider, SearchRequest, search_with_priority
 from airadar.providers.search import canonicalize_url, get_search_provider
 from airadar.resources.classify import category_labels, classify_item
 from airadar.resources.dimensions import actionability_score, classify_dimensions, freshness_score
@@ -125,12 +126,15 @@ async def _sync_rule(
     rule.last_checked_at = now
     try:
         if rule.rule_type in {"keyword", "search_query"}:
-            search_results = await search_provider.search(
+            search_results = await search_with_priority(
+                search_provider,
                 SearchRequest(
                     query=rule.rule_value,
                     entity=rule.entity_id and str(rule.entity_id),
                     limit=max(1, min(20, rule.daily_search_budget)),
-                )
+                ),
+                # 后台定时任务：用最紧的预算池，把额度留给用户交互
+                quota_store.PRIORITY_BACKGROUND,
             )
             results = [
                 {
@@ -309,7 +313,11 @@ def _github_api_url(url: str) -> str:
 async def _source_rows(source: SourceRegistry, search_provider: SearchProvider) -> list[dict]:
     if source.adapter_type == "search_query":
         query = str((source.config or {}).get("query") or source.url)
-        results = await search_provider.search(SearchRequest(query=query, limit=20))
+        results = await search_with_priority(
+            search_provider,
+            SearchRequest(query=query, limit=20),
+            quota_store.PRIORITY_BACKGROUND,
+        )
         return [
             {
                 "title": row.title,

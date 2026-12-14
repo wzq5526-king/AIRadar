@@ -17,7 +17,13 @@ from sqlalchemy.orm import Session
 
 from airadar.core.errors import LlmSchemaFailed
 from airadar.core.logging import get_logger
-from airadar.providers.contracts import FetchRequest, SearchRequest, StructuredRequest
+from airadar.providers import quota_store
+from airadar.providers.contracts import (
+    FetchRequest,
+    SearchRequest,
+    StructuredRequest,
+    search_with_priority,
+)
 from airadar.providers.search import get_fetch_provider, get_search_provider
 from airadar.storage.models import (
     Entity,
@@ -172,8 +178,10 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
     for kind, keywords in RESOURCE_KIND_HINTS.items():
         query = f"{subject} {version_hint} {' '.join(keywords)}".strip()
         try:
-            results = await search_provider.search(
-                SearchRequest(query=query, resource_kinds=[kind], limit=6)
+            results = await search_with_priority(
+                search_provider,
+                SearchRequest(query=query, resource_kinds=[kind], limit=6),
+                quota_store.PRIORITY_INTERACTIVE,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("learning.search_failed", kind=kind, error=str(exc))

@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     # 但显式关闭更清楚——2026-12-13 查实该账号的赠送额度未生效，
     # 所有调用都按 0.036 元/次走按量后付费，因此暂时停用。
     baidu_search_enabled: bool = Field(default=True)
+    # 百度免费额度的分级日预算（次/天）。
+    # 百度每月赠送 1500 次，按天发放约 50 次/天，超出即按 0.036 元/次扣费。
+    # 按用途分级：后台任务预算最紧，把额度留给用户交互。
+    baidu_quota_user_budget: int = Field(default=20, ge=0, le=100)
+    baidu_quota_interactive_budget: int = Field(default=15, ge=0, le=100)
+    baidu_quota_background_budget: int = Field(default=5, ge=0, le=100)
     gpt_researcher_base_url: str = Field(default="http://gpt-researcher:8000")
     trendradar_output_dir: str = Field(default="/opt/airadar/vendor/trendradar/output")
     llm_base_url: str = Field(default="")

@@ -20,7 +20,9 @@ from airadar.api.deps import db_session, get_current_user, require_admin, verify
 from airadar.api.schemas import ManualSearchOut, SearchResultOut
 from airadar.core.errors import ResourceNotFound
 from airadar.core.logging import get_logger
-from airadar.providers.contracts import SearchRequest
+from airadar.providers import quota_store
+from airadar.providers.contracts import SearchRequest, search_with_priority
+from airadar.providers.quota_store import get_quota_store
 from airadar.providers.search import canonicalize_url, get_search_provider
 from airadar.storage.models import Item, User
 
@@ -73,14 +75,52 @@ def search_channels(_: User = Depends(require_admin)) -> dict:
             and settings.baidu_search_enabled
             and provider.baidu_unavailable_reason is None,
             "note": (
-                (provider.baidu_unavailable_reason or f"每日剩余免费额度 {provider.baidu_remaining}/"
-                 f"{settings.baidu_daily_free_limit}")
+                (provider.baidu_unavailable_reason or _baidu_quota_note(provider))
                 if settings.baidu_search_api_key
                 else "未配置 API Key"
             ),
         },
     ]
     return {"channels": channels}
+
+
+def _baidu_quota_note(provider) -> str:
+    """百度的额度状态摘要。"""
+    store = get_quota_store()
+    budgets = provider._baidu._budgets()
+    used_total = store.total_used()
+    parts = [
+        f"{name.replace('baidu:p', '池')} {store.used(name)}/{limit}"
+        for name, limit in budgets.items()
+    ]
+    return f"今日已用 {used_total} 次 · " + " · ".join(parts)
+
+
+@router.get("/channels/baidu-quota")
+def baidu_quota() -> dict:
+    """百度免费额度的实时消耗明细。
+
+    额度是跨进程共享的日预算（api 与 worker 共用一份计数），
+    这里能看到各用途池分别用了多少。
+    """
+    provider = get_search_provider()
+    store = get_quota_store()
+    budgets = provider._baidu._budgets()
+    return {
+        "day": store._today(),
+        "total_used": store.total_used(),
+        "total_limit": sum(budgets.values()),
+        "pools": [
+            {
+                "scope": scope,
+                "priority": scope.replace("baidu:p", ""),
+                "used": store.used(scope),
+                "limit": limit,
+                "remaining": store.remaining(scope, limit),
+            }
+            for scope, limit in budgets.items()
+        ],
+    }
 
 # 单次主动搜索返回上限。
 # 各通道物理上限不同：Bing 网页版固定 10 条、百度标准版 20 条、智谱 50 条。
@@ -129,7 +169,12 @@ async def manual_search(
 
     limit = max(1, min(limit, _MAX_LIMIT))
     provider = get_search_provider()
-    raw_results = await provider.search(SearchRequest(query=query, limit=limit))
+    # 用户主动搜索：用最高优先级的额度池
+    raw_results = await search_with_priority(
+        provider,
+        SearchRequest(query=query, limit=limit),
+        quota_store.PRIORITY_USER,
+    )
 
     # 一次查询拿全库的规范化 URL，避免逐条查库。
     canonical_urls = [canonicalize_url(row.url) for row in raw_results if row.url]

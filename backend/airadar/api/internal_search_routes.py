@@ -14,7 +14,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 
 from airadar.core.config import get_settings
 from airadar.core.logging import get_logger
-from airadar.providers.contracts import SearchRequest
+from airadar.providers import quota_store
+from airadar.providers.contracts import SearchRequest, search_with_priority
 from airadar.providers.search import get_search_provider
 
 logger = get_logger("api.internal")
@@ -62,7 +63,12 @@ async def internal_search(
     """
     limit = max(1, min(limit, 50))
     provider = get_search_provider()
-    results = await provider.search(SearchRequest(query=query, limit=limit))
+    # 上游深研引擎的检索：用户触发的任务，用交互级预算
+    results = await search_with_priority(
+        provider,
+        SearchRequest(query=query, limit=limit),
+        quota_store.PRIORITY_INTERACTIVE,
+    )
     return [
         {
             "url": result.url,

@@ -50,6 +50,14 @@ class _Client:
 
 def _provider_with(responses: list[_Response]) -> tuple[BaiduSearchProvider, _Client]:
     provider = BaiduSearchProvider(api_key="sk-test")
+    # 每个测试用独立的配额库，避免跨测试累积影响断言
+    import tempfile
+    from pathlib import Path
+
+    from airadar.providers.quota_store import SharedQuotaStore
+
+    tmp = Path(tempfile.mkdtemp(prefix="airadar-quota-"))
+    provider._store = SharedQuotaStore(db_path=tmp / "quota.db")
     client = _Client(responses)
     provider._client = client
     return provider, client

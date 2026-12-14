@@ -4,13 +4,24 @@ from __future__ import annotations
 
 import httpx
 
+from airadar.core.config import get_settings
+from airadar.providers import quota_store
 from airadar.providers.contracts import SearchRequest
+from airadar.providers.quota_store import SharedQuotaStore
 from airadar.providers.search import ResilientSearchProvider, _merge_results
 from airadar.providers.search_cn import (
     BaiduSearchProvider,
     ZhipuSearchProvider,
-    _DailyQuota,
 )
+
+
+def _isolated_store() -> SharedQuotaStore:
+    """每个测试用独立的配额库，避免相互干扰。"""
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp(prefix="airadar-quota-"))
+    return SharedQuotaStore(db_path=tmp / "quota.db")
 
 
 class _Response:
@@ -171,30 +182,74 @@ async def test_baidu_respects_daily_quota():
         async def aclose(self):
             return None
 
+    store = _isolated_store()
     provider = BaiduSearchProvider(api_key="sk-test")
-    provider._limit = 3
-    provider._quota = _DailyQuota(3)
+    provider._store = store
     provider._client = Client()
+    # 该优先级的日预算设为 3
+    scope = provider._scope_for(quota_store.PRIORITY_INTERACTIVE)
+    provider._budgets = lambda: {scope: 3}
 
     for _ in range(10):
-        await provider.search(SearchRequest(query="RSS", limit=5))
+        await provider.search(
+            SearchRequest(query="RSS", limit=5),
+            priority=quota_store.PRIORITY_INTERACTIVE,
+        )
 
     assert calls["count"] == 3, "超出每日额度后仍在发请求"
-    assert provider.remaining == 0
 
 
 async def test_baidu_quota_resets_next_day():
     """跨天之后额度重新可用。"""
-    provider = BaiduSearchProvider(api_key="sk-test")
-    provider._quota = _DailyQuota(2)
-    # 先用掉额度
-    assert provider._quota.try_consume() is True
-    assert provider._quota.try_consume() is True
-    assert provider._quota.try_consume() is False
+    store = _isolated_store()
+    scope = "baidu:p-test"
+    assert store.try_consume(scope, 2) is True
+    assert store.try_consume(scope, 2) is True
+    assert store.try_consume(scope, 2) is False
 
-    # 模拟跨天：把内部日期改成昨天
-    provider._quota._day = provider._quota._day - __import__("datetime").timedelta(days=1)
-    assert provider._quota.try_consume() is True
+    # 模拟跨天：把计数日改成昨天
+    with store._connect() as conn:
+        conn.execute(
+            "UPDATE search_quota_usage SET day = ? WHERE scope = ?",
+            ("2000-01-01", scope),
+        )
+        conn.commit()
+
+    assert store.try_consume(scope, 2) is True
+
+
+async def test_baidu_priority_scopes_are_independent():
+    """不同优先级的预算池互相独立。"""
+    store = _isolated_store()
+    assert store.try_consume("baidu:p100", 1) is True
+    assert store.try_consume("baidu:p100", 1) is False
+    # 用户池用完了，后台池仍然可用
+    assert store.try_consume("baidu:p40", 1) is True
+    assert store.used("baidu:p100") == 1
+    assert store.used("baidu:p40") == 1
+
+
+async def test_baidu_background_budget_is_tighter():
+    """后台任务的预算应比用户任务紧。"""
+    settings = get_settings()
+    assert settings.baidu_quota_background_budget < settings.baidu_quota_user_budget
+    # 且各池合计不超过百度的赠送额度
+    total = (
+        settings.baidu_quota_user_budget
+        + settings.baidu_quota_interactive_budget
+        + settings.baidu_quota_background_budget
+    )
+    assert total <= quota_store.BAIDU_DAILY_FREE_TOTAL - quota_store.BAIDU_SAFETY_MARGIN
+
+
+async def test_baidu_release_returns_quota():
+    """请求失败时额度要退还。"""
+    store = _isolated_store()
+    scope = "baidu:p100"
+    assert store.try_consume(scope, 5) is True
+    assert store.used(scope) == 1
+    store.release(scope)
+    assert store.used(scope) == 0
 
 
 async def test_baidu_handles_quota_exhausted_response():

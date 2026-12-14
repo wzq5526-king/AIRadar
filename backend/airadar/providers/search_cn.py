@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
 from airadar.core.config import get_settings
 from airadar.core.logging import get_logger
+from airadar.providers import quota_store
 from airadar.providers.contracts import SearchRequest, SearchResult
+from airadar.providers.quota_store import get_quota_store
 
 logger = get_logger("provider")
 
@@ -60,63 +62,6 @@ def _seconds_until_midnight() -> int:
     now = datetime.now(tz)
     tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     return max(60, int((tomorrow - now).total_seconds()))
-
-
-class _DailyQuota:
-    """按天计数的本地配额闸门（线程安全）。
-
-    用途：百度免费额度是「按天发放」而非一次性给足，
-    当日用完后服务端会一直返回 429。本地提前拦住，
-    既省无谓请求，也避免把 429 当成故障反复重试。
-    """
-
-    def __init__(self, limit: int, tz=None) -> None:
-        self._limit = limit
-        self._lock = threading.Lock()
-        self._day: date | None = None
-        self._used = 0
-        # 计数日按业务时区划分（百度按北京时间发放额度），
-        # 否则 UTC 与北京时间的跨天边界会错位。
-        self._tz = tz or UTC
-
-    def _today(self) -> date:
-        return datetime.now(self._tz).date()
-
-    def try_consume(self) -> bool:
-        """尝试占用一次额度；已用尽返回 False。"""
-        today = self._today()
-        with self._lock:
-            if self._day != today:
-                self._day = today
-                self._used = 0
-            if self._used >= self._limit:
-                return False
-            self._used += 1
-            return True
-
-    def release(self) -> None:
-        """退还一次额度。
-
-        请求在占用额度后若失败（欠费、限流、网络异常），
-        本地计数必须退回——否则会出现「额度在扣、结果为零」的假象，
-        管理员看到的剩余额度也会失真。
-        """
-        today = self._today()
-        with self._lock:
-            if self._day != today:
-                self._day = today
-                self._used = 0
-                return
-            if self._used > 0:
-                self._used -= 1
-
-    @property
-    def remaining(self) -> int:
-        today = self._today()
-        with self._lock:
-            if self._day != today:
-                return self._limit
-            return max(0, self._limit - self._used)
 
 
 class _ChannelCircuitBreaker:
@@ -193,7 +138,11 @@ class ZhipuSearchProvider:
             await self._client.aclose()
             self._client = None
 
-    async def search(self, request: SearchRequest) -> list[SearchResult]:
+    async def search(
+        self,
+        request: SearchRequest,
+        priority: int = 0,
+    ) -> list[SearchResult]:
         if not self._api_key:
             return []
 
@@ -283,11 +232,13 @@ class BaiduSearchProvider:
         self._enabled = settings.baidu_search_enabled
         self._base_url = settings.baidu_search_url
         self._limit = max(1, min(settings.baidu_daily_free_limit, _BAIDU_DAILY_FREE_LIMIT))
-        self._quota = _DailyQuota(self._limit, tz=_quota_tz())
         self._breaker = _ChannelCircuitBreaker()
         self._client: httpx.AsyncClient | None = None
         # 串行化请求：百度免费限流 1 QPS，并发调用只会互相踩踏。
         self._lock = asyncio.Lock()
+        # 共享配额存储（跨进程）。原来的内存计数器在 api 与 worker
+        # 两个进程间互不相通，导致实际消耗是配置值的倍数。
+        self._store = get_quota_store()
 
     @property
     def enabled(self) -> bool:
@@ -295,8 +246,38 @@ class BaiduSearchProvider:
 
     @property
     def remaining(self) -> int:
-        """当日剩余可用的免费额度。"""
-        return self._quota.remaining
+        """当日剩余可用的免费额度（各预算池剩余之和）。
+
+        各池预算之和不超过百度的赠送额度，所以这个和就是
+        「今天还能再调多少次百度」的上限估计。
+        """
+        budgets = self._budgets()
+        if not budgets:
+            return 0
+        return sum(
+            self._store.remaining(scope, limit) for scope, limit in budgets.items()
+        )
+
+    def _budgets(self) -> dict[str, int]:
+        """各预算池的日上限。key 是配额作用域名。"""
+        settings = get_settings()
+        return {
+            self._scope_for(quota_store.PRIORITY_USER): settings.baidu_quota_user_budget,
+            self._scope_for(
+                quota_store.PRIORITY_INTERACTIVE
+            ): settings.baidu_quota_interactive_budget,
+            self._scope_for(
+                quota_store.PRIORITY_BACKGROUND
+            ): settings.baidu_quota_background_budget,
+        }
+
+    def _scope_for(self, priority: int) -> str:
+        """把优先级映射成配额作用域名。"""
+        return f"baidu:p{priority}"
+
+    def _limit_for(self, priority: int) -> int:
+        """该优先级的日预算上限。"""
+        return self._budgets().get(self._scope_for(priority), 0)
 
     @property
     def unavailable_reason(self) -> str | None:
@@ -333,7 +314,7 @@ class BaiduSearchProvider:
         if code == "BILLING_INSUFFICIENT_BALANCE":
             # 欠费需要人工充值，不会自愈。熔断 1 小时，让状态可见。
             self._breaker.trip("账户欠费，需要充值后才能使用", 3600)
-            logger.warning("search.baidu_insufficient_balance", remaining=self._quota.remaining)
+            logger.warning("search.baidu_insufficient_balance", remaining=self.remaining)
             return
         if code == "QUOTA_USER_DAILY_FREE":
             seconds = _seconds_until_midnight()
@@ -342,10 +323,10 @@ class BaiduSearchProvider:
             return
         if code.startswith("RATE_LIMIT"):
             self._breaker.trip("QPS 超限，稍后重试", 60)
-            logger.warning("search.baidu_qps_limited", remaining=self._quota.remaining)
+            logger.warning("search.baidu_qps_limited", remaining=self.remaining)
             return
         self._breaker.trip("上游返回 429", 300)
-        logger.warning("search.baidu_rate_limited", code=code, remaining=self._quota.remaining)
+        logger.warning("search.baidu_rate_limited", code=code, remaining=self.remaining)
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -357,7 +338,21 @@ class BaiduSearchProvider:
             await self._client.aclose()
             self._client = None
 
-    async def search(self, request: SearchRequest) -> list[SearchResult]:
+    async def search(
+        self,
+        request: SearchRequest,
+        priority: int = quota_store.PRIORITY_INTERACTIVE,
+    ) -> list[SearchResult]:
+        """调用百度搜索。
+
+        priority 决定这次调用从哪个预算池里扣额度：
+        - PRIORITY_USER：用户手动搜索，预算最宽；
+        - PRIORITY_INTERACTIVE：用户触发的批量任务（学习卡、深研）；
+        - PRIORITY_BACKGROUND：后台定时跟踪，预算最紧。
+
+        分级的意义：后台任务持续跑，很容易把额度烧光，
+        导致用户手动搜索时无额度可用。
+        """
         if not self._api_key or not self._enabled:
             return []
 
@@ -365,10 +360,14 @@ class BaiduSearchProvider:
             # 已熔断（欠费/当日额度尽），不再发请求，避免空耗本地配额。
             return []
 
-        if not self._quota.try_consume():
+        scope = self._scope_for(priority)
+        limit = self._limit_for(priority)
+        if not self._store.try_consume(scope, limit):
             logger.info(
                 "search.baidu_quota_exhausted",
-                limit=self._limit,
+                scope=scope,
+                limit=limit,
+                used=self._store.used(scope),
                 day=datetime.now(UTC).date().isoformat(),
             )
             return []
@@ -395,25 +394,25 @@ class BaiduSearchProvider:
                 )
         except httpx.HTTPError as exc:
             # 请求没成功，退还本地配额
-            self._quota.release()
+            self._store.release(scope)
             logger.warning("search.baidu_failed", error=str(exc))
             return []
 
         if response.status_code == 429:
-            self._quota.release()
+            self._store.release(scope)
             code = self._extract_error_code(response)
             self._handle_rate_limit(code)
             return []
 
         if response.status_code != 200:
-            self._quota.release()
+            self._store.release(scope)
             logger.warning("search.baidu_bad_status", status=response.status_code)
             return []
 
         try:
             body = response.json()
         except ValueError:
-            self._quota.release()
+            self._store.release(scope)
             logger.warning("search.baidu_invalid_json")
             return []
 
@@ -421,14 +420,14 @@ class BaiduSearchProvider:
             code = str(body.get("code"))
             if code in ("QUOTA_USER_DAILY_FREE", "BILLING_INSUFFICIENT_BALANCE"):
                 # 这类错误同样意味着本次没有拿到结果，配额应退还并熔断
-                self._quota.release()
+                self._store.release(scope)
                 self._handle_rate_limit(code)
             else:
-                self._quota.release()
+                self._store.release(scope)
                 logger.warning(
                     "search.baidu_error",
                     code=code[:40],
-                    remaining=self._quota.remaining,
+                    remaining=self.remaining,
                 )
             return []
 

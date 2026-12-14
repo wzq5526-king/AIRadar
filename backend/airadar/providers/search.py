@@ -20,12 +20,14 @@ import httpx
 
 from airadar.core.config import get_settings
 from airadar.core.logging import get_logger
+from airadar.providers import quota_store
 from airadar.providers.contracts import (
     FetchedDocument,
     FetchRequest,
     SearchProvider,
     SearchRequest,
     SearchResult,
+    search_with_priority,
 )
 from airadar.providers.ranking import build_query, rerank
 from airadar.providers.search_cn import BaiduSearchProvider, ZhipuSearchProvider
@@ -186,7 +188,11 @@ class SearXNGSearchProvider:
             await self._client.aclose()
             self._client = None
 
-    async def search(self, request: SearchRequest) -> list[SearchResult]:
+    async def search(
+        self,
+        request: SearchRequest,
+        priority: int = 0,
+    ) -> list[SearchResult]:
         client = await self._get_client()
         params: dict[str, str] = {
             "q": request.query,
@@ -390,7 +396,11 @@ class BingDirectSearchProvider:
             await self._client.aclose()
             self._client = None
 
-    async def search(self, request: SearchRequest) -> list[SearchResult]:
+    async def search(
+        self,
+        request: SearchRequest,
+        priority: int = 0,
+    ) -> list[SearchResult]:
         client = await self._get_client()
         params = {"q": request.query, "count": "20"}
         try:
@@ -529,7 +539,16 @@ class ResilientSearchProvider:
         for extra in self._extras:
             await extra.aclose()
 
-    async def search(self, request: SearchRequest) -> list[SearchResult]:
+    async def search(
+        self,
+        request: SearchRequest,
+        priority: int = quota_store.PRIORITY_INTERACTIVE,
+    ) -> list[SearchResult]:
+        """聚合检索。
+
+        priority 透传给按次计费的补充通道（百度），决定从哪个
+        预算池扣额度：用户交互与后台跟踪分开计量。
+        """
         limit = request.limit
         # 主路能给的条数有物理上限（Bing 网页版固定 10 条）。
         # 用户要的更多时，剩下的交给补充通道补齐。
@@ -552,6 +571,7 @@ class ResilientSearchProvider:
         extra_results = await self._search_extras(
             request.model_copy(update={"query": effective_query}),
             limit - len(primary_results),
+            priority=priority,
         )
 
         if primary_results or extra_results:
@@ -588,7 +608,10 @@ class ResilientSearchProvider:
         return secondary_results
 
     async def _search_extras(
-        self, request: SearchRequest, needed: int
+        self,
+        request: SearchRequest,
+        needed: int,
+        priority: int = quota_store.PRIORITY_INTERACTIVE,
     ) -> list[SearchResult]:
         """并行查询国内搜索通道。单个通道失败不影响其它通道。
 
@@ -606,7 +629,10 @@ class ResilientSearchProvider:
             # 主路有缺口时按缺口取；没有缺口时只取少量用于多样性
             want = needed if needed > 0 else _EXTRA_SLOTS
             want = max(1, min(want, cap))
-            tasks.append(extra.search(request.model_copy(update={"limit": want})))
+            # 支持优先级的通道（百度）按优先级扣自己的预算池；
+            # 不支持的通道忽略该参数。
+            copied = request.model_copy(update={"limit": want})
+            tasks.append(search_with_priority(extra, copied, priority))
         responses = await asyncio.gather(*tasks, return_exceptions=True)
         collected: list[SearchResult] = []
         for extra, response in zip(self._extras, responses, strict=True):
