@@ -55,6 +55,9 @@ RESOURCE_KIND_HINTS = {
     "paper": ["paper", "arxiv", "research"],
     "source_code": ["github", "repository", "source code"],
     "demo": ["demo", "example", "playground", "quickstart"],
+    # 教程类资源：搜索能稳定拿到高质量实战文章（runoob 的 quick-start、
+    # csdn 的实战教程），不加进来会被当成「非目标类型」直接丢弃。
+    "tutorial": ["tutorial", "quick start", "how to", "实战", "教程"],
 }
 
 # 合并搜索时一次取多少条结果。
@@ -287,7 +290,9 @@ def _build_merged_query(subject: str, version_hint: str) -> str:
     - demo 组用 "demo" 即可，"playground" 收益不明显。
     """
     core = f"{subject} {version_hint}".strip()
-    hints = "official docs paper arxiv github demo"
+    # 五类资源的检索信号。控制在 72 字符内是硬约束——
+    # 百度超出会静默截断，末尾的词直接消失。
+    hints = "official docs paper arxiv github demo tutorial"
     query = f"{core} {hints}".strip()
     # 兜底：主题名本身可能很长（模型名 + 版本号），
     # 截断时要保证 hints 完整，否则恰好丢掉最有效的 "arxiv"
