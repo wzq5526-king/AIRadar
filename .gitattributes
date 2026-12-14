@@ -17,3 +17,6 @@ Dockerfile text eol=lf
 *.toml text eol=lf
 *.ini text eol=lf
 *.conf text eol=lf
+# systemd 单元：CRLF 会让 systemd 解析失败
+*.service text eol=lf
+*.timer text eol=lf
