@@ -286,11 +286,6 @@ def cmd_prune_expired(args: argparse.Namespace) -> int:
         return 1
 
     limit = cutoff()
-    if not args.dry_run:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup = Path(f"{db_path}.bak-{stamp}")
-        shutil.copy2(db_path, backup)
-        print(f"数据库已备份: {backup}")
 
     with session_scope() as db:
         items = db.execute(select(Item)).scalars().all()
@@ -306,7 +301,19 @@ def cmd_prune_expired(args: argparse.Namespace) -> int:
         print(f"总条数 {len(items)} | 保留 {len(keep)} | 删除 {len(drop)}")
         print(f"保留期: 近 {RETENTION_DAYS} 天（{limit.date()} 之前的内容视为过期）")
 
-        if drop and not args.dry_run:
+        # 没有过期内容就不备份——定时任务每天都会跑，
+        # 每次都备份一份会白白堆出大量重复副本。
+        if not drop:
+            print("没有过期内容，无需修改")
+            return 0
+
+        if not args.dry_run:
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup = Path(f"{db_path}.bak-{stamp}")
+            shutil.copy2(db_path, backup)
+            print(f"数据库已备份: {backup}")
+
+        if not args.dry_run:
             by_source: dict[str, int] = {}
             for item in drop:
                 key = item.source or "unknown"

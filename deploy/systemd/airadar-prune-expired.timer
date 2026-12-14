@@ -1,0 +1,13 @@
+[Unit]
+Description=每日 AIRadar 过期资讯清理
+Documentation=file:///opt/airadar/deploy/scripts/prune-images.sh
+
+[Timer]
+# 每天 04:41 清理一次过期资讯。
+# 放在日志归档（03:17）与镜像清理之间，且都避开整点。
+OnCalendar=*-*-* 04:41:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

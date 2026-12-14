@@ -1,0 +1,14 @@
+[Unit]
+Description=AIRadar 过期资讯清理
+Documentation=file:///opt/airadar/deploy/scripts/prune-images.sh
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/opt/airadar/env/.env
+ExecStart=/bin/bash -c 'docker exec airadar-airadar-api-1 /opt/venv/bin/python -m airadar.cli prune-expired'
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
