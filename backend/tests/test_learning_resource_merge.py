@@ -146,7 +146,11 @@ async def test_supplement_respects_budget(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_supplement_only_when_results_present(monkeypatch):
-    """合并搜索有结果但类型缺失时，才补搜缺失的类型。"""
+    """合并搜索有结果但类型缺失时，才补搜缺失的类型。
+
+    缺失类型合并成一条查询，所以总次数是 2（合并 + 补搜），
+    比原先按类型各搜一次（4 次）省一半。
+    """
     from airadar.learning import service as learning_service
 
     calls: list[str] = []
@@ -159,7 +163,7 @@ async def test_supplement_only_when_results_present(monkeypatch):
             # 合并查询：一次返回一条论文
             if request.query == "LangGraph official docs paper arxiv github demo":
                 return [_result("A paper", "https://arxiv.org/abs/2401.00001")]
-            # 各类补搜：返回空（模拟这些类型确实没结果）
+            # 补搜查询：返回空（模拟这些类型确实没结果）
             return []
 
         async def aclose(self):
@@ -169,19 +173,30 @@ async def test_supplement_only_when_results_present(monkeypatch):
     monkeypatch.setattr(learning_service, "get_search_provider", lambda: provider)
     monkeypatch.setattr(learning_service, "get_fetch_provider", lambda: _FakeFetcher())
 
-    class _DB:
-        def execute(self, *args, **kwargs):  # noqa: ANN001
-            return self
-
-        def scalar_one_or_none(self):
-            return None
-
     item = _SimpleItem("LangGraph")
     await learning_service.discover_resources(_FakeDB(), item, ["LangGraph"])
 
-    # 1 次合并 + 最多 2 次补搜
-    assert len(calls) <= 3, f"总搜索次数应 ≤ 3，实际 {len(calls)}"
-    assert len(calls) >= 2, "应至少补搜一次"
+    # 1 次合并 + 1 次合并补搜
+    assert len(calls) == 2, f"总搜索次数应为 2，实际 {len(calls)}：{calls}"
+
+
+def test_supplement_query_covers_all_missing_kinds():
+    """补搜查询要带上所有缺失类型的关键词。"""
+    from airadar.learning.service import _build_supplement_query
+
+    q = _build_supplement_query("LangGraph", "", ["paper", "demo"]).lower()
+    assert "arxiv" in q, "论文类型应带 arxiv"
+    assert "demo" in q, "demo 类型的关键词应包含"
+    assert len(q) <= 72
+
+
+def test_supplement_query_truncates_subject():
+    """主题名过长时先截主题名，保留关键词。"""
+    from airadar.learning.service import _build_supplement_query
+
+    q = _build_supplement_query("A" * 200, "", ["paper", "demo"])
+    assert len(q) <= 72
+    assert "arxiv" in q
 
 
 class _FakeDB:

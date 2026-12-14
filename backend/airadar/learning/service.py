@@ -65,9 +65,6 @@ _MERGED_SEARCH_LIMIT = 16
 # 每种资源类型最多保留几条。
 _PER_KIND_LIMIT = 3
 
-# 补搜次数上限。合并搜索命中不了某些类型时最多补搜几次，
-# 保证总次数 = 1（合并）+ 本值，仍少于原先的 4 次。
-_SUPPLEMENT_SEARCH_LIMIT = 2
 
 
 class CardDraft(BaseModel):
@@ -237,38 +234,41 @@ async def discover_resources(db: Session, item: Item, entity_names: list[str]) -
     # 再补搜 4 次只会连续失败 4 次，白烧 4 份额度还拿不到结果。
     if merged_results:
         missing_kinds = [k for k in RESOURCE_KIND_HINTS if not candidates.get(k)]
-        # 补搜次数也设上限：常态 1 次，异常时最多 1+2=3 次，仍少于原来的 4 次
-        budget = min(len(missing_kinds), _SUPPLEMENT_SEARCH_LIMIT)
         if missing_kinds:
             logger.info(
                 "learning.search_supplement",
                 missing=",".join(missing_kinds),
                 found=len(candidates),
-                budget=budget,
             )
-        for kind in missing_kinds[:budget]:
-            keywords = RESOURCE_KIND_HINTS[kind]
-            query = f"{subject} {version_hint} {' '.join(keywords)}".strip()
+        # 缺失类型**合并成一条查询**再补搜一次——它们本来都是
+        # 「没搜到」而不是「搜错了」，一条带多组关键词的查询就能覆盖。
+        # 补搜次数固定为 1，总次数 = 1（合并）+ 1（补搜）= 2，
+        # 比原先按类型各搜一次（4 次）省一半。
+        if missing_kinds:
+            supplement_query = _build_supplement_query(subject, version_hint, missing_kinds)
             try:
                 extra = await search_with_priority(
                     search_provider,
-                    SearchRequest(query=query, resource_kinds=[kind], limit=6),
+                    SearchRequest(query=supplement_query, limit=_MERGED_SEARCH_LIMIT),
                     quota_store.PRIORITY_INTERACTIVE,
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("learning.search_failed", kind=kind, error=str(exc))
-                continue
+                logger.warning("learning.search_failed", kind="supplement", error=str(exc))
+                extra = []
 
             for result in extra:
                 if result.url in seen_urls:
                     continue
                 seen_urls.add(result.url)
+                kind = classify_resource(result.url, result.title or "")
+                if kind not in missing_kinds:
+                    continue
+                if per_kind_counts.get(kind, 0) >= _PER_KIND_LIMIT:
+                    continue
                 resource = await _verify_and_store(db, fetch_provider, result, kind)
                 if resource is not None:
                     candidates.setdefault(kind, resource)
                     per_kind_counts[kind] = per_kind_counts.get(kind, 0) + 1
-                    if per_kind_counts[kind] >= _PER_KIND_LIMIT:
-                        break
 
     return list(candidates.values())
 
@@ -295,6 +295,28 @@ def _build_merged_query(subject: str, version_hint: str) -> str:
         budget = 72 - len(hints) - 1
         query = (
             f"{core[:budget].strip()} {hints}" if budget > 0 else f"{core[:71]} arxiv"
+        )
+    return query
+
+
+def _build_supplement_query(
+    subject: str, version_hint: str, missing_kinds: list[str]
+) -> str:
+    """为缺失的资源类型构造一条合并的补搜查询。
+
+    只带缺失类型的关键词——带全了会稀释信号。
+    同样受百度 72 字符截断限制。
+    """
+    core = f"{subject} {version_hint}".strip()
+    # 每种缺失类型取 2 个词，够用且不至于太长
+    hints = " ".join(
+        " ".join(RESOURCE_KIND_HINTS[kind][:2]) for kind in missing_kinds
+    )
+    query = f"{core} {hints}".strip()
+    if len(query) > 72:
+        budget = 72 - len(hints) - 1
+        query = (
+            f"{core[:budget].strip()} {hints}" if budget > 0 else f"{core[:71]} {hints}"
         )
     return query
 
