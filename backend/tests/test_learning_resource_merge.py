@@ -157,7 +157,7 @@ async def test_supplement_only_when_results_present(monkeypatch):
         async def search(self, request, priority=0):  # noqa: ANN001
             calls.append(request.query)
             # 合并查询：一次返回一条论文
-            if request.query == "LangGraph official documentation paper github demo":
+            if request.query == "LangGraph official docs paper arxiv github demo":
                 return [_result("A paper", "https://arxiv.org/abs/2401.00001")]
             # 各类补搜：返回空（模拟这些类型确实没结果）
             return []
