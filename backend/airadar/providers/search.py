@@ -561,8 +561,20 @@ class ResilientSearchProvider:
             merged = _merge_results(
                 primary_results, extra_results, limit, extra_slots
             )
-            # 重排：按查询覆盖率与域名权威度把真相关的结果提到前面。
-            return rerank(effective_query, merged)
+            # 重排 + 去噪：剔除明显跑题与硬广，再限制单域名占比。
+            # 过滤会砍掉一部分结果，所以候选要多取一些才能填满 limit。
+            filtered = rerank(effective_query, merged)
+            if len(filtered) < limit:
+                # 过滤后不够数，用未过滤的候选按同样规则补齐
+                filler = rerank(effective_query, merged, drop_noise=False)
+                seen = {r.url for r in filtered}
+                for item in filler:
+                    if len(filtered) >= limit:
+                        break
+                    if item.url not in seen:
+                        seen.add(item.url)
+                        filtered.append(item)
+            return filtered[:limit]
 
         logger.warning("search.primary_empty", provider="bing", query=request.query[:80])
         secondary_results = await self._secondary.search(request)

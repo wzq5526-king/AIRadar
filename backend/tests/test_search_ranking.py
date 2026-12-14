@@ -175,3 +175,172 @@ def test_canonicalize_keeps_other_sites_distinct():
     a = canonicalize_url("https://zhihu.com/p/1")
     b = canonicalize_url("https://cnblogs.com/p/1")
     assert a != b
+
+
+# ---------- 噪音过滤 ----------
+
+
+def test_topic_drift_filters_event_news():
+    """搜技术问题时返回的会议新闻稿应被剔除。"""
+    from airadar.providers.ranking import topic_drift
+
+    query = "大模型微调 LoRA 实践"
+    news = _r("2026昇腾开源软件大会在京成功举办", "https://baijiahao.baidu.com/s?id=1")
+    assert topic_drift(query, news) is True
+
+
+def test_topic_drift_keeps_matching_result():
+    """标题命中查询词的不算跑题。"""
+    from airadar.providers.ranking import topic_drift
+
+    query = "大模型微调 LoRA 实践"
+    good = _r("用昇腾128卡做LoRA微调,训练速度能到什么水平", "https://cj.sina.com.cn/x")
+    assert topic_drift(query, good) is False
+
+
+def test_topic_drift_filters_sales_title():
+    """站方推销话术被剔除。"""
+    from airadar.providers.ranking import topic_drift
+
+    query = "私有化部署 AI 知识库"
+    ad = _r("私有化部署AI知识库系统|2026优质开发厂商推荐", "https://163.com/x")
+    assert topic_drift(query, ad) is True
+
+
+def test_filter_noise_removes_event_news():
+    """过滤流程剔除会议新闻。"""
+    from airadar.providers.ranking import filter_noise
+
+    query = "大模型微调 LoRA 实践"
+    results = [
+        _r("昇腾开源软件大会在京成功举办", "https://baijiahao.baidu.com/s?id=1"),
+        _r("用昇腾128卡做LoRA微调训练速度实测", "https://cj.sina.com.cn/x"),
+    ]
+    kept = filter_noise(query, results)
+    assert len(kept) == 1
+    assert "LoRA" in kept[0].title
+
+
+def test_filter_noise_keeps_all_when_relevant():
+    """相关结果不该被误删。"""
+    from airadar.providers.ranking import filter_noise
+
+    query = "RAG 评估指标"
+    results = [
+        _r("RAG 评估指标 benchmark 完整指南", "https://github.com/a"),
+        _r("给 RAG 做自动评测,靠肉眼调 prompt 的日子受够了", "https://example.com/b"),
+    ]
+    assert len(filter_noise(query, results)) == 2
+
+
+# ---------- 域名配额分散 ----------
+
+
+def test_diversify_limits_same_host():
+    """同一域名最多占 max_per_host 条。"""
+    from airadar.providers.ranking import diversify
+
+    results = [_r(f"A{i}", f"https://163.com/x{i}") for i in range(5)]
+    diversified = diversify(results, max_per_host=2)
+    assert len(diversified) == 5, "不应丢结果"
+    head = diversified[:2]
+    assert all("163.com" in r.url for r in head)
+
+
+def test_diversify_preserves_other_results():
+    """不同域名不受影响，顺序稳定。"""
+    from airadar.providers.ranking import diversify
+
+    results = [
+        _r("A", "https://github.com/a"),
+        _r("B", "https://163.com/b"),
+        _r("C", "https://163.com/c"),
+        _r("D", "https://163.com/d"),
+    ]
+    diversified = diversify(results, max_per_host=2)
+    assert diversified[0].title == "A"
+    assert len([r for r in diversified if "163.com" in r.url]) == 3
+
+
+def test_rerank_diversifies_after_scoring():
+    """重排后仍执行域名配额。"""
+    from airadar.providers.ranking import rerank
+
+    query = "Agent 框架"
+    results = [
+        _r("Agent 框架详解", "https://163.com/a"),
+        _r("Agent 框架详解二", "https://163.com/b"),
+        _r("Agent 框架详解三", "https://163.com/c"),
+        _r("Agent 框架源码", "https://github.com/d"),
+    ]
+    ranked = rerank(query, results, max_per_host=2)
+    first_two_hosts = [r.url for r in ranked[:2]]
+    assert len(set(first_two_hosts)) == 2, "前两条应来自不同域名"
+
+
+def test_rerank_never_returns_empty():
+    """全部被判为噪音时，宁可返回原始结果。"""
+    from airadar.providers.ranking import rerank
+
+    query = "某主题"
+    results = [_r("大会圆满举办", "https://news.qq.com/a")]
+    assert len(rerank(query, results)) == 1
+
+
+# ---------- 域名惩罚 ----------
+
+
+def test_low_quality_host_scored_lower():
+    """高频低质站点得分低于同等质量站点。"""
+    from airadar.providers.ranking import domain_score
+
+    assert domain_score("https://baijiahao.baidu.com/x") < domain_score("https://github.com/x")
+    assert domain_score("https://163.com/x") < domain_score("https://cloud.tencent.com/x")
+
+
+def test_generic_title_detected():
+    """泛标题被识别。"""
+    from airadar.providers.ranking import is_generic_title
+
+    assert is_generic_title(_r("一文读懂：大模型RAG", "https://x.com/a")) is True
+    assert is_generic_title(_r("RAG 评估指标 3 个方法", "https://x.com/a")) is False
+
+
+def test_diversify_keeps_top_result_first():
+    """软分散不能把最高分的结果挤下去。"""
+    from airadar.providers.ranking import diversify
+
+    results = [
+        _r("最相关", "https://github.com/best"),
+        _r("A", "https://163.com/a"),
+        _r("B", "https://163.com/b"),
+        _r("C", "https://163.com/c"),
+    ]
+    diversified = diversify(results, max_per_host=2)
+    assert diversified[0].title == "最相关"
+
+
+def test_diversify_breaks_long_runs():
+    """同域名连续超过上限后会被下移。"""
+    from airadar.providers.ranking import diversify
+
+    results = [_r(f"T{i}", f"https://163.com/x{i}") for i in range(6)]
+    diversified = diversify(results, max_per_host=2)
+    hosts = [r.url for r in diversified]
+    # 连续同域名不应超过 3 条（上限 2 + 允许的下移窗口）
+    run = 1
+    for i in range(1, len(hosts)):
+        if hosts[i] == hosts[i - 1]:
+            run += 1
+        else:
+            run = 1
+        assert run <= 3, f"第 {i} 条附近出现 {run} 条连续同域名"
+
+
+def test_diversify_keeps_all_results():
+    """分散不丢结果。"""
+    from airadar.providers.ranking import diversify
+
+    results = [_r(f"T{i}", f"https://h{i}.com/x") for i in range(9)]
+    results += [_r(f"X{i}", "https://same.com/x") for i in range(5)]
+    assert len(diversify(results, max_per_host=2)) == 14
