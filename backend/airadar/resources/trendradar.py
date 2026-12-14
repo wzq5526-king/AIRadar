@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from airadar.core.logging import get_logger
+from airadar.core.retention import is_expired
 from airadar.providers.search import canonicalize_url
 from airadar.resources.classify import category_labels, classify_item
 from airadar.resources.dimensions import actionability_score, classify_dimensions, freshness_score
@@ -455,6 +456,16 @@ def sync_items(
         dimensions = classify_dimensions(row["title"], summary, row["platform_id"])
         utility = actionability_score(row["title"], summary)
         freshness = freshness_score(row["published_at"])
+
+        # 保留策略：只保留近半年的内容。
+        # RSS 的 published_at 是内容发布日；缺失时用 last_crawl_time
+        # （源站抓取时间）兜底——它比「当前时间」更能反映内容新旧。
+        if existing is None and is_expired(
+            row.get("published_at"),
+            fallback_seen_at=row.get("last_crawl_time") or datetime.now(UTC),
+        ):
+            skipped += 1
+            continue
 
         if existing is None:
             db.add(

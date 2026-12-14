@@ -13,12 +13,13 @@ import getpass
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
 
 from airadar.api.security import hash_password
+from airadar.core.retention import is_expired
 from airadar.storage.db import session_scope
 from airadar.storage.models import Item, User
 
@@ -88,6 +89,7 @@ def cmd_sync_items(args: argparse.Namespace) -> int:
 
     created = 0
     updated = 0
+    skipped = 0
     with session_scope() as db:
         for row in rows:
             url = row.get("url") or row.get("link")
@@ -105,6 +107,13 @@ def cmd_sync_items(args: argparse.Namespace) -> int:
                     published_dt = datetime.fromisoformat(str(published).replace("Z", "+00:00"))
                 except ValueError:
                     published_dt = None
+
+            # 保留策略：只保留近半年的内容。
+            # published_dt 是内容发布日；缺失时用当前时间兜底
+            # （上游产物通常是刚抓取的）。
+            if existing is None and is_expired(published_dt, fallback_seen_at=datetime.now(UTC)):
+                skipped += 1
+                continue
 
             if existing is None:
                 db.add(
@@ -130,7 +139,7 @@ def cmd_sync_items(args: argparse.Namespace) -> int:
                 existing.tags = list(row.get("tags") or existing.tags or [])
                 updated += 1
 
-    print(f"同步完成：新增 {created}，更新 {updated}")
+    print(f"同步完成：新增 {created}，更新 {updated}，超过保留期跳过 {skipped}")
     return 0
 
 
@@ -239,6 +248,69 @@ def cmd_prune_non_ai(args: argparse.Namespace) -> int:
             by_source: dict[str, int] = {}
             for item in drop:
                 by_source[item.source or "unknown"] = by_source.get(item.source or "unknown", 0) + 1
+            print("将删除的来源分布:")
+            for source, n in sorted(by_source.items(), key=lambda kv: -kv[1]):
+                print(f"  {source}: {n}")
+
+            for item in drop:
+                db.delete(item)
+            db.flush()
+
+    if args.dry_run:
+        print("dry-run 模式，未做任何修改")
+    else:
+        print("清理完成")
+    return 0
+
+
+def cmd_prune_expired(args: argparse.Namespace) -> int:
+    """清理超出保留期的资讯条目。
+
+    保留期以**内容发布日期**为准（默认半年）：半年以前的资讯
+    既不会被检索命中，也进不了报告，纯占空间。
+
+    没有发布日期的条目用入库时间兜底；两者都没有的保留
+    ——宁可多留，不可误删。
+
+    执行前自动备份数据库。
+    """
+    import shutil
+
+    from airadar.core.config import get_settings
+    from airadar.core.retention import RETENTION_DAYS, cutoff, is_expired
+
+    settings = get_settings()
+    db_path = settings.database_url.replace("sqlite:///", "")
+    if not Path(db_path).exists():
+        print(f"数据库不存在: {db_path}")
+        return 1
+
+    limit = cutoff()
+    if not args.dry_run:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = Path(f"{db_path}.bak-{stamp}")
+        shutil.copy2(db_path, backup)
+        print(f"数据库已备份: {backup}")
+
+    with session_scope() as db:
+        items = db.execute(select(Item)).scalars().all()
+        keep: list = []
+        drop: list = []
+        for item in items:
+            fallback = item.created_at or item.first_seen_at
+            if is_expired(item.published_at, fallback_seen_at=fallback):
+                drop.append(item)
+            else:
+                keep.append(item)
+
+        print(f"总条数 {len(items)} | 保留 {len(keep)} | 删除 {len(drop)}")
+        print(f"保留期: 近 {RETENTION_DAYS} 天（{limit.date()} 之前的内容视为过期）")
+
+        if drop and not args.dry_run:
+            by_source: dict[str, int] = {}
+            for item in drop:
+                key = item.source or "unknown"
+                by_source[key] = by_source.get(key, 0) + 1
             print("将删除的来源分布:")
             for source, n in sorted(by_source.items(), key=lambda kv: -kv[1]):
                 print(f"  {source}: {n}")
@@ -391,6 +463,16 @@ def main() -> int:
         help="保留社区源中命中 AI 关键词的条目（默认只保留 AI 垂直信源）",
     )
     p_prune.set_defaults(func=cmd_prune_non_ai)
+
+    p_prune_exp = sub.add_parser(
+        "prune-expired", help="清理超出保留期的资讯条目（默认近半年）"
+    )
+    p_prune_exp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只统计不删除",
+    )
+    p_prune_exp.set_defaults(func=cmd_prune_expired)
 
     p_tr_items = sub.add_parser("translate-items", help="翻译英文条目标题")
     p_tr_items.add_argument("--limit", type=int, default=0, help="最多翻译多少条（0=不限）")

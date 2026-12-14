@@ -20,6 +20,7 @@ from airadar.api.deps import db_session, get_current_user, require_admin, verify
 from airadar.api.schemas import ManualSearchOut, SearchResultOut
 from airadar.core.errors import ResourceNotFound
 from airadar.core.logging import get_logger
+from airadar.core.retention import is_expired
 from airadar.providers import quota_store
 from airadar.providers.contracts import SearchRequest, search_with_priority
 from airadar.providers.quota_store import get_quota_store
@@ -252,6 +253,12 @@ def collect_search_result(
     snippet = str(payload.get("snippet") or "").strip() or None
     published = _parse_published(payload.get("published_at"))
     now = datetime.now(UTC)
+
+    # 保留策略：只收近半年的内容。
+    # 判断依据是内容发布日期；没有发布日期时用当前时间兜底
+    # （手动收录的内容是用户当下看到的，视为新鲜）。
+    if is_expired(published, fallback_seen_at=now):
+        raise ResourceNotFound("该内容发布时间超过保留期（半年），不予收录")
 
     item = Item(
         title=title[:512],

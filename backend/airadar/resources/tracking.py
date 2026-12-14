@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from airadar.core.config import get_settings
+from airadar.core.retention import is_expired
 from airadar.providers import quota_store
 from airadar.providers.contracts import SearchProvider, SearchRequest, search_with_priority
 from airadar.providers.search import canonicalize_url, get_search_provider
@@ -51,6 +52,13 @@ def upsert_tracked_item(
     item = db.execute(select(Item).where(Item.canonical_url == canonical)).scalar_one_or_none()
     created = item is None
     now = datetime.now(UTC)
+
+    # 保留策略：只保留近半年的内容。
+    # published_at 是内容发布日；没有发布日的（如搜索结果）用
+    # 入库时间兜底，避免把刚抓到的内容误判成过期。
+    if item is None and is_expired(published_at, fallback_seen_at=now):
+        return item, False
+
     if item is None:
         item = Item(
             title=title,

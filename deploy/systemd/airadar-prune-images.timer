@@ -1,0 +1,14 @@
+[Unit]
+Description=每周 AIRadar 镜像与构建缓存清理
+Documentation=file:///opt/airadar/deploy/scripts/prune-images.sh
+
+[Timer]
+# 每周日凌晨 04:23 清理一次。
+# 选在凌晨且避开整点：此时没有部署活动，
+# 也不与备份（03:17 日志归档）、其它系统任务撞车。
+OnCalendar=Sun *-*-* 04:23:00
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target
