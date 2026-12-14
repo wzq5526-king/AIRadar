@@ -32,31 +32,44 @@ outgoing:
   enable_http2: true
 
 engines:
-  # 本服务器网络下的实测结论（2026-12）：
-  #   360search —— 可用且快（0.2s，中文质量好，每条含摘要）。
-  #                但高频访问后 www.so.com 会跳验证码，属于「能用但会风控」。
-  #   yandex    —— 可用（1.0s，结果多），中文查询会混入港台繁体结果。
+  # 本服务器网络下的实测结论（2026-12-14，5+ 个查询逐一压测）：
+  #   yandex    —— 可用（1.0s，10-15 条），但偶发限流，单独用时会返回空。
+  #   mwmbl     —— 可用（0.9s，19-34 条），是 yandex 的关键补充：
+  #                加进组合后总条数从 80 → 124（边际 +44）。
+  #   naver     —— 可用（0.9s，12-16 条），韩国引擎，中文查询也有结果。
+  #                加进组合后总条数 124 → 186（边际 +62）。
+  #   360search —— 实测边际贡献 0（单用 0/5 成功，风控已生效），保留但不做指望。
+  #   zhihu     —— 实测边际贡献 +1，且平均耗时 10s，收益不抵成本。
   #   bing      —— 直连可达，但经 SearXNG 的 curl_cffi 请求时返回 302 且正文为空，
   #                解析恒为 0。已改为由 AIRadar 侧的 Bing 直连通道承担。
+  #   垂直引擎（github / arxiv / hackernews）—— 能加到 440 条，但实测
+  #                前 8 条里垂直来源只有 0-2 个（与不加时相同），
+  #                延迟却从 1.2s 涨到 3.9s，故不启用。
+  #
   # 以下引擎在当前网络下不可用：google（证书校验失败）、
   # duckduckgo（超时）、baidu（解析异常）、sogou/yep/qwant（崩溃或超时）。
-  # mwmbl 实测成功率仅 50%，已移除。
   #
-  # SearXNG 现在是备路（主路为 Bing 直连），因此保留两个可用引擎互为备份。
+  # 最终组合：yandex + mwmbl + naver，5/5 查询全部成功，
+  # 合计 186 条（原 360search+yandex 只有 80 条），平均 1.2s。
+  - name: yandex
+    shortcut: yan
+    disabled: false
+    timeout: 10.0
+  - name: mwmbl
+    shortcut: mwmbl
+    disabled: false
+    timeout: 10.0
+  - name: naver
+    shortcut: naver
+    disabled: false
+    timeout: 10.0
   - name: 360search
     shortcut: 360
     disabled: false
     timeout: 10.0
     enable_http3: false
-  - name: yandex
-    shortcut: yan
-    disabled: false
-    timeout: 10.0
   - name: bing
     shortcut: bi
-    disabled: true
-  - name: mwmbl
-    shortcut: mwmbl
     disabled: true
   - name: wikipedia
     shortcut: wiki

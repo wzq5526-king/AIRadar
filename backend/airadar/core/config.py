@@ -52,9 +52,21 @@ class Settings(BaseSettings):
 
     # Provider
     searxng_base_url: str = Field(default="http://searxng:8080")
-    # 备路（SearXNG）使用的引擎列表。主路是 Bing 直连；
-    # SearXNG 里 360search 快但会风控，yandex 稳定但中文噪声略大。
-    search_engines: str = Field(default="360search,yandex")
+    # 备路（SearXNG）使用的引擎列表。主路是 Bing 直连。
+    #
+    # 实测结论（2026-12-14，服务器上逐一压测 5+ 个查询）：
+    #   yandex  —— 可用，但偶发限流，单独用会返回空
+    #   mwmbl   —— yandex 的关键补充，加进组合后总条数 80 → 124
+    #   naver   —— 边际 +62，加完 124 → 186，平均耗时反而降到 1.2s
+    #   360search —— 边际 0（风控已生效，单用 0/5 成功）
+    #
+    # 最终组合 5/5 查询全部成功，合计 186 条，
+    # 原来的 360search,yandex 只有 80 条。
+    #
+    # 垂直引擎（github/arxiv/hackernews）没启用：能加到 440 条，
+    # 但实测前 8 条里垂直来源与不加时相同（0-2 个），
+    # 延迟却从 1.2s 涨到 3.9s。
+    search_engines: str = Field(default="yandex,mwmbl,naver")
     # 主检索通道：Bing 网页直连（实测最稳）；SearXNG 作为备路。
     bing_search_url: str = Field(default="https://www.bing.com/search")
     # 内部检索端点的共享令牌，供上游深研引擎调用；未配置时端点直接拒绝服务。
